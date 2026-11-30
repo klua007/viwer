@@ -1,9 +1,10 @@
+import crypto from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-/** Raiz do projeto */
+/** Raiz do projeto Session Doctor */
 export const ROOT = path.resolve(__dirname, '..')
 
 /**
@@ -30,11 +31,6 @@ export const LEFTOVER_FILES = ['store.json', 'baileys_store.json', 'session.json
 
 /**
  * Versão do WhatsApp Web mais recente confirmada no upstream.
- * Fonte: branch `update-version/stable` do WhiskeySockets/Baileys
- *        (src/Defaults/baileys-version.json), commit de 2026-09-27.
- * O fork @boruto_vk7/baileys 1.0.28 ainda traz o fallback antigo
- * [2, 3000, 1043857760] (= master de 2026-08-04), então vale forçar esta aqui
- * quando o fetchLatestBaileysVersion() não consegue reaching o WhatsApp.
  */
 export const KNOWN_LATEST_WA_VERSION = [2, 3000, 1048579041]
 export const KNOWN_LATEST_WA_VERSION_INFO = {
@@ -55,21 +51,28 @@ export function parseVersion(input) {
 
 export const config = {
   /** Pasta de auth (useMultiFileAuthState). Sobrescreva com SESSION_DIR=/caminho/da/sua/sessao */
-  sessionDir: path.resolve(process.env.SESSION_DIR || path.join(ROOT, 'session')),
+  sessionDir: path.resolve(process.env.SESSION_DIR || path.join(ROOT, '..', 'session')),
   /** Lixeira interna: em vez de apagar, movemos a sessão velha para cá (recuperação de emergência) */
   trashDir: path.resolve(process.env.TRASH_DIR || path.join(ROOT, '.trash')),
+  /** Histórico operacional (sem credenciais) */
+  historyFile: path.resolve(process.env.HISTORY_FILE || path.join(ROOT, '.doctor-history.json')),
   port: Number(process.env.PORT || 3000),
-  host: process.env.HOST || '0.0.0.0',
-  browserName: process.env.BROWSER_NAME || 'Session Doctor',
+  /** Localhost por padrão (segurança: nunca expor painel de sessão na rede sem intenção explícita) */
+  host: process.env.HOST || '127.0.0.1',
+  /** Token de acesso ao painel (gerado aleatoriamente se não definido) */
+  authToken: process.env.DOCTOR_TOKEN || crypto.randomBytes(24).toString('hex'),
+  /** Modo somente diagnóstico: bloqueia alterações/exclusões/pareamento */
+  diagnoseOnly: process.env.DIAGNOSE_ONLY === '1' || process.env.DIAGNOSE_ONLY === 'true',
+  browserName: process.env.BROWSER_NAME || 'Session Doctor PRO',
   /** Tempo de vida de cada QR (o Baileys renova sozinho) */
   qrTimeout: Number(process.env.QR_TIMEOUT || 45_000),
-  /** Ao tomar 401 (loggedOut) apaga as creds e volta pro QR sozinho? */
-  autoWipeOnLogout: process.env.AUTO_WIPE_ON_LOGOUT !== 'false',
+  /** Nunca apagar sessão silenciosamente por padrão — exige ação autorizada */
+  autoWipeOnLogout: process.env.AUTO_WIPE_ON_LOGOUT === 'true',
   /** Limite de tentativas de reconexão automática */
   maxReconnectAttempts: Number(process.env.MAX_RECONNECT || 15),
   /** Log do Baileys: silent | info | debug */
   logLevel: process.env.BAILEYS_LOG || 'silent',
-  /** Força a versão do WhatsApp Web (ex.: WA_VERSION=2.3000.1048579041). Vazio = fetchLatestBaileysVersion() */
+  /** Força a versão do WhatsApp Web */
   waVersion: parseVersion(process.env.WA_VERSION)
 }
 
@@ -81,18 +84,15 @@ export const STATUS_LABEL = {
   pairing: 'Aguardando o código de pareamento',
   open: 'Conectado ✅',
   closed: 'Conexão fechada',
-  loggedOut: 'Sessão inválida (401) — precisa recriar',
+  loggedOut: 'Sessão inválida (401) — novo pareamento autorizado necessário',
   error: 'Erro / limite de tentativas'
 }
 
-/**
- * Códigos de desconexão do Baileys traduzidos para gente + o que fazer.
- */
 export const DISCONNECT_HELP = {
   401: {
     label: 'loggedOut (401) — a sessão foi deslogada',
-    hint: 'Você removeu o dispositivo no celular (ou as creds corromperam). O Baileys NÃO descobre isso sozinho: ele continua tentando "puxar" a sessão antiga. Solução: apagar a pasta de auth e parear de novo.',
-    action: 'wipe-and-repair'
+    hint: 'Você removeu o dispositivo no celular (ou as creds corromperam). Solução: confirmar redefinição assistida e parear novamente.',
+    action: 'require-repair'
   },
   408: {
     label: 'timedOut / connectionLost (408)',
@@ -101,7 +101,7 @@ export const DISCONNECT_HELP = {
   },
   411: {
     label: 'multideviceMismatch (411)',
-    hint: 'A versão do WhatsApp Web usada pela lib ficou incompatível. Atualize a lib (npm i @boruto_vk7/baileys@latest) e use fetchLatestBaileysVersion().',
+    hint: 'A versão do WhatsApp Web usada pela lib ficou incompatível. Atualize a lib e use fetchLatestBaileysVersion().',
     action: 'reconnect'
   },
   428: {
@@ -111,13 +111,13 @@ export const DISCONNECT_HELP = {
   },
   440: {
     label: 'connectionReplaced (440)',
-    hint: 'Outro processo abriu a MESMA sessão. Só UM processo pode usar uma sessão por vez — mate o processo duplicado (pm2 list, ps aux | grep node).',
+    hint: 'Outro processo abriu a MESMA sessão. Só UM processo pode usar uma sessão por vez — encerre o processo duplicado.',
     action: 'stop'
   },
   500: {
     label: 'badSession (500)',
-    hint: 'Sessão corrompida. Apague a pasta de auth e pareie novamente.',
-    action: 'wipe-and-repair'
+    hint: 'Sessão corrompida. Confirme redefinição assistida e pareie novamente.',
+    action: 'require-repair'
   },
   515: {
     label: 'restartRequired (515)',

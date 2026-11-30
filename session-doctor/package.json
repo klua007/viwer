@@ -1,7 +1,7 @@
 {
   "name": "viwer-session-doctor",
-  "version": "1.0.0",
-  "description": "Session Doctor: recria a sess\u00e3o do WhatsApp (Baileys) com QR Code no navegador, diagn\u00f3stico de creds velhas e reset seguro.",
+  "version": "2.0.0",
+  "description": "Session Doctor PRO: diagnóstico seguro, proteção CSRF/token, histórico operacional e pareamento autorizado.",
   "type": "module",
   "private": true,
   "scripts": {
@@ -9,7 +9,9 @@
     "dev": "node --watch src/server.mjs",
     "reset": "node src/cli.mjs reset",
     "doctor": "node src/cli.mjs doctor",
-    "pair": "node src/cli.mjs pair"
+    "report": "node src/cli.mjs report",
+    "pair": "node src/cli.mjs pair",
+    "test": "node --test \"test/*.test.mjs\""
   },
   "engines": {
     "node": ">=20.0.0"

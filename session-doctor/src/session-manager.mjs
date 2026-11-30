@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
-import { mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { access, chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import dns from 'node:dns/promises'
 import net from 'node:net'
 import tls from 'node:tls'
@@ -20,11 +20,20 @@ import QRCode from 'qrcode'
 import qrcodeTerminal from 'qrcode-terminal'
 import { zipSync, strToU8 } from 'fflate'
 
-import { ROOT, KNOWN_SESSION_DIRS, LEFTOVER_FILES, KNOWN_LATEST_WA_VERSION, KNOWN_LATEST_WA_VERSION_INFO, parseVersion, config, DISCONNECT_HELP, STATUS_LABEL } from './config.mjs'
+import {
+  ROOT,
+  KNOWN_SESSION_DIRS,
+  LEFTOVER_FILES,
+  KNOWN_LATEST_WA_VERSION,
+  KNOWN_LATEST_WA_VERSION_INFO,
+  parseVersion,
+  config,
+  DISCONNECT_HELP,
+  STATUS_LABEL
+} from './config.mjs'
 
 qrcodeTerminal.setErrorLevel('L')
 
-/** Extrai o status code de um erro Boom (ou de qualquer coisa parecida) */
 function statusCodeOf(error) {
   if (!error) return undefined
   const boom = error instanceof Boom ? error : new Boom(error?.message || String(error), {
@@ -34,7 +43,6 @@ function statusCodeOf(error) {
   return Number.isFinite(code) && code > 0 ? code : undefined
 }
 
-/** 55 19 99999-9999 -> 5519999999999 */
 export function normalizePhone(input) {
   const digits = String(input || '').replace(/\D/g, '')
   if (!digits) return ''
@@ -42,8 +50,27 @@ export function normalizePhone(input) {
   return digits
 }
 
+/** Mascara identificadores/telefones para evitar exposição em relatórios/logs */
+export function maskIdentifier(value) {
+  const text = String(value || '')
+  if (!text) return '—'
+  const [userPart, domainPart] = text.split('@')
+  const digits = userPart.replace(/:.*$/, '')
+  if (digits.length <= 4) return domainPart ? `***@${domainPart}` : '***'
+  const masked = `${'*'.repeat(Math.max(3, digits.length - 4))}${digits.slice(-4)}`
+  return domainPart ? `${masked}@${domainPart}` : masked
+}
+
+/** Sanitiza mensagens de log removendo possíveis códigos de pareamento/tokens */
+export function sanitizeLogMessage(msg) {
+  return String(msg || '')
+    .replace(/\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/g, '****-****')
+    .replace(/([A-Za-z0-9+/]{32,}={0,2})/g, '[REDACTED]')
+}
+
 export class SessionManager extends EventEmitter {
   #logs = []
+  #history = []
   #timers = new Set()
   #netCache = null
 
@@ -51,6 +78,8 @@ export class SessionManager extends EventEmitter {
     super()
     this.sessionDir = path.resolve(opts.sessionDir || config.sessionDir)
     this.trashDir = path.resolve(opts.trashDir || config.trashDir)
+    this.historyFile = path.resolve(opts.historyFile || config.historyFile)
+    this.diagnoseOnly = Boolean(opts.diagnoseOnly ?? config.diagnoseOnly)
     this.autoWipeOnLogout = opts.autoWipeOnLogout ?? config.autoWipeOnLogout
     this.maxReconnectAttempts = opts.maxReconnectAttempts ?? config.maxReconnectAttempts
     this.qrTimeout = opts.qrTimeout ?? config.qrTimeout
@@ -64,8 +93,8 @@ export class SessionManager extends EventEmitter {
     this.statusDetail = ''
     this.me = null
     this.registered = false
-    this.qr = null // string crua
-    this.qrDataUrl = null // png base64 pro navegador
+    this.qr = null
+    this.qrDataUrl = null
     this.qrAt = 0
     this.qrSeq = 0
     this.pairingCode = null
@@ -82,17 +111,57 @@ export class SessionManager extends EventEmitter {
         return 'desconhecida'
       }
     })()
+
+    this.#loadHistorySync()
+  }
+
+  /* ------------------------------------------------------------- histórico */
+
+  #loadHistorySync() {
+    try {
+      if (fs.existsSync(this.historyFile)) {
+        const parsed = JSON.parse(fs.readFileSync(this.historyFile, 'utf8'))
+        if (Array.isArray(parsed)) this.#history = parsed.slice(-100)
+      }
+    } catch {
+      this.#history = []
+    }
+  }
+
+  async recordHistory(action, detail = '', outcome = 'ok') {
+    const entry = {
+      at: new Date().toISOString(),
+      action: String(action),
+      outcome: String(outcome),
+      detail: sanitizeLogMessage(detail).slice(0, 240)
+    }
+    this.#history.push(entry)
+    if (this.#history.length > 100) this.#history.splice(0, this.#history.length - 100)
+    try {
+      await mkdir(path.dirname(this.historyFile), { recursive: true })
+      const tmp = `${this.historyFile}.${process.pid}.tmp`
+      await writeFile(tmp, JSON.stringify(this.#history, null, 2), { mode: 0o600 })
+      await rename(tmp, this.historyFile)
+    } catch {
+      /* falha ao gravar histórico não interrompe operação */
+    }
+    this.emit('history', entry)
+    return entry
+  }
+
+  getHistory(limit = 50) {
+    return this.#history.slice(-limit).reverse()
   }
 
   /* ------------------------------------------------------------------ logs */
 
   log(level, msg, extra) {
-    const entry = { ts: Date.now(), level, msg, extra }
+    const entry = { ts: Date.now(), level, msg: String(msg), extra }
     this.#logs.push(entry)
     if (this.#logs.length > 600) this.#logs.splice(0, this.#logs.length - 600)
-    const line = `[${new Date(entry.ts).toLocaleTimeString('pt-BR')}] ${level.toUpperCase()} ${msg}`
+    const line = `[${new Date(entry.ts).toLocaleTimeString('pt-BR')}] ${level.toUpperCase()} ${entry.msg}`
     if (level === 'error') console.error(line)
-    else console.log(line)
+    else if (this.logLevel !== 'silent') console.log(line)
     this.emit('log', entry)
     return entry
   }
@@ -109,6 +178,7 @@ export class SessionManager extends EventEmitter {
       this.#timers.delete(t)
       fn()
     }, ms)
+    t.unref?.()
     this.#timers.add(t)
     return t
   }
@@ -118,9 +188,19 @@ export class SessionManager extends EventEmitter {
     this.#timers.clear()
   }
 
+  #assertWritableMode(operation) {
+    if (this.diagnoseOnly) {
+      throw new Error(`Modo somente diagnóstico ativo: operação "${operation}" bloqueada.`)
+    }
+  }
+
   /* -------------------------------------------------------- estado em disco */
 
-  async wipe({ purge = false, wipeStore = false } = {}) {
+  async wipe({ purge = false, wipeStore = false, confirm = false } = {}) {
+    this.#assertWritableMode('redefinir sessão')
+    if (!confirm) {
+      throw new Error('Confirmação explícita obrigatória (confirm: true) para remover/arquivar a sessão.')
+    }
     await this.#killSocket()
 
     const removed = []
@@ -130,7 +210,7 @@ export class SessionManager extends EventEmitter {
         removed.push(this.sessionDir)
         this.log('warn', `Pasta de sessão apagada definitivamente: ${this.sessionDir}`)
       } else {
-        await mkdir(this.trashDir, { recursive: true })
+        await mkdir(this.trashDir, { recursive: true, mode: 0o700 })
         const dest = path.join(this.trashDir, `session-${Date.now()}`)
         try {
           await rename(this.sessionDir, dest)
@@ -163,7 +243,8 @@ export class SessionManager extends EventEmitter {
     this.qrDataUrl = null
     this.qrAt = 0
     this.pairingCode = null
-    this.log('success', 'Estado limpo. Agora o Baileys vai pedir pareamento (QR ou código) em vez de reusar a sessão morta.')
+    await this.recordHistory('session-reset', purge ? 'exclusão definitiva confirmada' : 'movida para .trash confirmada', 'ok')
+    this.log('success', 'Estado limpo. Agora o Baileys vai pedir pareamento autorizado (QR ou código).')
     return { removed, sessionDir: this.sessionDir }
   }
 
@@ -179,14 +260,18 @@ export class SessionManager extends EventEmitter {
     return out.sort((a, b) => b.mtime - a.mtime)
   }
 
-  async purgeTrash() {
+  async purgeTrash({ confirm = false } = {}) {
+    this.#assertWritableMode('esvaziar lixeira')
+    if (!confirm) throw new Error('Confirmação explícita obrigatória para esvaziar a lixeira.')
     if (fs.existsSync(this.trashDir)) await rm(this.trashDir, { recursive: true, force: true })
+    await this.recordHistory('trash-purge', 'lixeira esvaziada', 'ok')
     this.log('info', 'Lixeira esvaziada.')
     return { ok: true }
   }
 
-  /** Gera um .zip com a pasta de sessão (útil pra levar a sessão criada aqui pro seu servidor) */
+  /** Gera um .zip com a pasta de sessão (exige modo não-diagnóstico) */
   async zip() {
+    this.#assertWritableMode('exportar credenciais')
     if (!fs.existsSync(this.sessionDir)) throw new Error('A pasta de sessão não existe ainda.')
     const files = {}
     const walk = async (dir, base = '') => {
@@ -199,12 +284,17 @@ export class SessionManager extends EventEmitter {
     }
     await walk(this.sessionDir)
     if (!Object.keys(files).length) throw new Error('A pasta de sessão está vazia.')
+    await this.recordHistory('session-export-zip', `${Object.keys(files).length} arquivo(s)`, 'ok')
     return Buffer.from(zipSync(files, { level: 6 }))
   }
 
   /* ------------------------------------------------------------- conexão WA */
 
-  async start({ wipe = false, phone = null, wipeStore = false } = {}) {
+  async start({ wipe = false, phone = null, wipeStore = false, confirmWipe = false } = {}) {
+    this.#assertWritableMode('iniciar conexão')
+    if (wipe && !confirmWipe) {
+      throw new Error('Para apagar a sessão antes de reconectar é necessária confirmação explícita (confirmWipe: true).')
+    }
     if (this.sock) await this.#killSocket()
     this.#clearTimers()
     this.userStopped = false
@@ -213,30 +303,35 @@ export class SessionManager extends EventEmitter {
     if (phone) this.pendingPhone = normalizePhone(phone)
 
     if (wipe) {
-      this.log('info', 'Modo "recriar do zero": apagando sessão antiga antes de conectar.')
-      await this.wipe({ wipeStore })
+      this.log('info', 'Modo "recriar do zero": arquivando sessão antiga antes de conectar.')
+      await this.wipe({ wipeStore, confirm: true })
     }
+    await this.recordHistory('connection-start', phone ? 'pareamento por número' : 'conexão/QR', 'ok')
     await this.#connect()
   }
 
-  /** Força a versão do WhatsApp Web (null = voltar ao automático) */
   setVersion(input) {
+    this.#assertWritableMode('alterar versão WA')
     this.waVersionOverride = input === null || input === '' ? null : parseVersion(input)
     this.log('info', this.waVersionOverride
       ? `Versão do WA Web travada em ${this.waVersionOverride.join('.')}`
       : 'Versão do WA Web voltou para o modo automático')
+    void this.recordHistory('set-wa-version', this.waVersionOverride ? this.waVersionOverride.join('.') : 'auto', 'ok')
     return this.waVersionOverride
   }
 
   async stop({ logout = false } = {}) {
+    if (logout) this.#assertWritableMode('logout remoto')
     this.userStopped = true
     this.#clearTimers()
     if (logout && this.sock && this.status === 'open') {
       try {
         await this.sock.logout()
         this.log('warn', 'logout() enviado — o dispositivo foi removido do seu WhatsApp.')
+        await this.recordHistory('logout', 'sessão encerrada no aparelho', 'ok')
       } catch (e) {
         this.log('error', `Falha no logout: ${e?.message || e}`)
+        await this.recordHistory('logout', e?.message || 'erro', 'error')
       }
     }
     await this.#killSocket()
@@ -264,7 +359,6 @@ export class SessionManager extends EventEmitter {
     this.setStatus('starting')
     this.startedAt = Date.now()
 
-    // 1) override manual  2) fetchLatestBaileysVersion (cache de 12h nessa lib)  3) versão conhecida mais recente
     if (this.waVersionOverride) {
       this.waVersion = this.waVersionOverride
       this.log('info', `WhatsApp Web version (forçada): ${this.waVersion.join('.')}`)
@@ -278,21 +372,21 @@ export class SessionManager extends EventEmitter {
       }
       if (!this.waVersion || this.waVersion.join('.') === KNOWN_LATEST_WA_VERSION_INFO.forkFallback.join('.')) {
         this.waVersion = KNOWN_LATEST_WA_VERSION
-        this.log('info', `Usando a versão mais recente conhecida do WA Web: ${this.waVersion.join('.')} (${KNOWN_LATEST_WA_VERSION_INFO.branch}, verificado em ${KNOWN_LATEST_WA_VERSION_INFO.checkedAt})`)
+        this.log('info', `Usando a versão mais recente conhecida do WA Web: ${this.waVersion.join('.')}`)
       }
     }
 
-    await mkdir(this.sessionDir, { recursive: true })
+    await mkdir(this.sessionDir, { recursive: true, mode: 0o700 })
+    if (process.platform !== 'win32') await chmod(this.sessionDir, 0o700).catch(() => {})
     const { state, saveCreds } = await useMultiFileAuthState(this.sessionDir)
     this.saveCreds = saveCreds
     this.registered = !!state.creds.registered
     this.me = state.creds.me || null
 
     if (this.registered) {
-      this.log('info', `Encontrei creds antigas (registered=true) em ${this.sessionDir} → tentando reusar sessão existente.`)
-      this.log('info', '⚠️ Se você apagou esse dispositivo no celular, isso é exatamente o que trava: marque "apagar sessão" para forçar um QR novo.')
+      this.log('info', `Credenciais existentes (registered=true) em ${this.sessionDir}.`)
     } else {
-      this.log('info', `Sem creds em ${this.sessionDir} → sessão nova, vou gerar QR/código de pareamento.`)
+      this.log('info', `Sem sessão registrada em ${this.sessionDir} → iniciando pareamento autorizado.`)
     }
 
     const logger = pino({ level: this.logLevel })
@@ -328,7 +422,7 @@ export class SessionManager extends EventEmitter {
   }
 
   async #onConnectionUpdate(update, sock) {
-    if (this.sock !== sock) return // socket antigo falando — ignora
+    if (this.sock !== sock) return
 
     const { connection, lastDisconnect, qr, isNewLogin, receivedPendingNotifications } = update
 
@@ -369,8 +463,8 @@ export class SessionManager extends EventEmitter {
             try {
               const code = await sock.requestPairingCode(this.pendingPhone)
               this.pairingCode = code
-              this.setStatus('pairing', `Digite ${code} no celular: WhatsApp → Aparelhos conectados → Conectar com número`)
-              this.log('success', `🔢 Código de pareamento: ${code} (celular ${this.pendingPhone})`)
+              this.setStatus('pairing', 'Código de pareamento emitido — digite no celular.')
+              this.log('success', `🔢 Código de pareamento emitido para ${maskIdentifier(this.pendingPhone)}`)
             } catch (e) {
               this.log('error', `Falha ao pedir o código de pareamento: ${e?.message || e}`)
               this.pendingPhone = null
@@ -392,8 +486,9 @@ export class SessionManager extends EventEmitter {
       this.qrDataUrl = null
       this.pairingCode = null
       this.pendingPhone = null
-      this.setStatus('open', this.me?.id ? `conectado como ${this.me.id}` : 'conectado')
-      this.log('success', `✅ Sessão recriada e ativa. Creds salvas em ${this.sessionDir}`)
+      this.setStatus('open', this.me?.id ? `conectado como ${maskIdentifier(this.me.id)}` : 'conectado')
+      await this.recordHistory('connected', `sessão ativa (${maskIdentifier(this.me?.id)})`, 'ok')
+      this.log('success', `✅ Sessão ativa e salva em ${this.sessionDir}`)
       if (receivedPendingNotifications) this.log('info', 'Havia notificações pendentes sendo sincronizadas.')
       return
     }
@@ -410,22 +505,15 @@ export class SessionManager extends EventEmitter {
 
     this.log('warn', `Conexão fechada${code ? ` (código ${code})` : ''}: ${info?.label || msg}`)
     if (info?.hint) this.log('info', `💡 ${info.hint}`)
+    await this.recordHistory('disconnected', `código ${code || 'n/d'}: ${info?.label || msg}`, 'warn')
 
     if (this.userStopped) {
       this.setStatus('idle', 'parado')
       return
     }
 
-    // 401 / 500 → sessão morta. Aqui está o pulo do gato: apagar e re-parear sozinho.
-    if (info?.action === 'wipe-and-repair') {
-      if (code === DisconnectReason.loggedOut) this.setStatus('loggedOut', 'as creds do disco não valem mais nada')
-      if (this.autoWipeOnLogout) {
-        this.log('warn', 'autoWipeOnLogout ativo → apagando creds mortas e abrindo um QR novo.')
-        await this.wipe()
-        this.reconnectAttempts = 0
-        return this.#reconnect(1200)
-      }
-      this.setStatus('loggedOut', 'rode "Apagar sessão e reconectar"')
+    if (info?.action === 'require-repair') {
+      this.setStatus('loggedOut', 'sessão inválida/revogada — confirme redefinição assistida para parear novamente')
       return
     }
 
@@ -434,13 +522,10 @@ export class SessionManager extends EventEmitter {
       return
     }
 
-    // 408 sem NENHUM QR até agora = quase sempre rede bloqueada, não problema de sessão.
     if (code === 408 && this.qrSeq === 0) {
-      const net = await this.netTest()
-      if (!net.ok) {
+      const netRes = await this.netTest()
+      if (!netRes.ok) {
         this.log('error', '⛔ Não consigo abrir conexão com web.whatsapp.com a partir desta máquina.')
-        this.log('error', `   Motivo: ${net.error || 'falha desconhecida'} (DNS: ${net.dns?.join(', ') || 'n/d'})`)
-        this.log('info', '   Isso não é problema de sessão/creds: rode o Session Doctor na mesma máquina/VPS onde o seu bot roda, ou libere a saída 443 (whatsapp.net / whatsapp.com).')
         if (this.reconnectAttempts >= 2) {
           this.userStopped = true
           await this.#killSocket()
@@ -469,11 +554,6 @@ export class SessionManager extends EventEmitter {
 
   /* ------------------------------------------------------------ teste de rede */
 
-  /**
-   * Sem isso o diagnóstico fica incompleto: muita gente acha que a sessão "não recria"
-   * quando na verdade a máquina não consegue abrir TLS com web.whatsapp.com
-   * (firewall, proxy, VPS bloqueada, sandbox, DNS sujo).
-   */
   async netTest(force = false) {
     if (!force && this.#netCache && Date.now() - this.#netCache.at < 60_000) return this.#netCache
 
@@ -517,14 +597,14 @@ export class SessionManager extends EventEmitter {
 
     if (out.tcp) {
       await new Promise((resolve) => {
-        const sock = tls.connect({ host: target, port, servername: host, timeout: 10_000, rejectUnauthorized: false })
+        const sock = tls.connect({ host: target, port, servername: host, timeout: 10_000, rejectUnauthorized: true })
         sock.once('secureConnect', () => {
           out.tls = true
           sock.destroy()
           resolve()
         })
         sock.once('timeout', () => {
-          out.error = `TLS handshake timeout com ${host} — MITM/proxy/firewall bloqueando`
+          out.error = `TLS handshake timeout com ${host} — proxy/firewall bloqueando`
           sock.destroy()
           resolve()
         })
@@ -539,41 +619,71 @@ export class SessionManager extends EventEmitter {
     out.ms = Date.now() - t0
     this.#netCache = out
     this.log(out.ok ? 'info' : 'error', out.ok
-      ? `Rede OK: ${host} respondeu TLS em ${out.ms}ms (${out.dns.join(', ')})`
-      : `Rede PROBLEMÁTICA: ${out.error || 'sem TLS'} (${out.dns?.join(', ') || 'sem DNS'})`)
+      ? `Rede OK: ${host} respondeu TLS em ${out.ms}ms`
+      : `Rede PROBLEMÁTICA: ${out.error || 'sem TLS'}`)
     return out
   }
 
   /* ------------------------------------------------------------ diagnóstico */
 
-  async diagnose() {
+  async diagnose({ skipNetwork = false } = {}) {
     const problems = []
     const scopes = [...new Set([ROOT, path.dirname(this.sessionDir)])]
     const dirInfo = await inspectDir(this.sessionDir)
+    const permInfo = await inspectPermissions(this.sessionDir)
+
+    if (!permInfo.readable || !permInfo.writable) {
+      problems.push({
+        severity: 'error',
+        title: 'Permissões insuficientes na pasta de sessão',
+        detail: `${this.sessionDir} (leitura=${permInfo.readable}, escrita=${permInfo.writable})`,
+        fix: 'Ajuste permissões da pasta (chmod 700 session/).'
+      })
+    } else if (permInfo.worldAccessible) {
+      problems.push({
+        severity: 'warn',
+        title: 'Permissões permissivas demais na pasta de sessão',
+        detail: `Modo POSIX atual (${permInfo.modeOctal}) permite leitura por outros usuários.`,
+        fix: 'Execute: chmod 700 session/ && chmod 600 session/*'
+      })
+    }
 
     if (!dirInfo.exists || dirInfo.files === 0) {
       problems.push({
         severity: 'ok',
         title: 'Nenhuma sessão gravada aqui',
-        detail: `${this.sessionDir} ${dirInfo.exists ? 'existe mas está vazia' : 'não existe'} → o Baileys vai pedir pareamento (QR ou código) no próximo start, que é o que você quer.`,
-        fix: 'Clique em "Apagar sessão e reconectar" (ou só "Conectar") e escaneie o QR.'
+        detail: `${this.sessionDir} ${dirInfo.exists ? 'existe mas está vazia' : 'não existe'} → pronto para novo pareamento autorizado.`,
+        fix: 'Use o pareamento por QR Code ou código de pareamento.'
+      })
+    } else if (dirInfo.credsError) {
+      problems.push({
+        severity: 'error',
+        title: 'Arquivo creds.json corrompido',
+        detail: dirInfo.credsError,
+        fix: 'Execute redefinição assistida (com confirmação) e pareie novamente.'
       })
     } else if (!dirInfo.creds) {
       problems.push({
         severity: 'error',
-        title: 'Pasta de sessão incompleta (sem creds.json)',
-        detail: 'Existem arquivos de chave mas não existe creds.json — estado corrompido/pela metade.',
-        fix: 'Apague a pasta inteira e re-pareie.'
+        title: 'Pasta de sessão incompleta ou corrompida (sem creds.json)',
+        detail: `Existem ${dirInfo.files} arquivos de chave sem creds.json.`,
+        fix: 'Execute redefinição assistida e pareie novamente.'
+      })
+    } else if (!dirInfo.creds.noiseKey || !dirInfo.creds.signedIdentityKey) {
+      problems.push({
+        severity: 'error',
+        title: 'Credenciais incompletas em creds.json',
+        detail: 'Chaves criptográficas essenciais ausentes (noiseKey/signedIdentityKey).',
+        fix: 'Execute redefinição assistida e pareie novamente.'
       })
     } else if (dirInfo.creds.registered) {
       problems.push({
         severity: 'warn',
-        title: 'creds.json diz registered=true → o bot tenta reusar a sessão antiga',
+        title: 'creds.json indica sessão registrada (registered=true)',
         detail:
-          `Conta gravada: ${dirInfo.creds.me?.id || 'desconhecida'}. ` +
-          'Se você removeu esse dispositivo no celular, o Baileys não fica sabendo: ele abre o websocket com essas creds, ' +
-          'o servidor responde 401 (loggedOut) e o bot fica "carregando a sessão apagada" em loop.',
-        fix: 'Apague a pasta de auth (botão vermelho / npm run reset) e escaneie um QR novo.'
+          `Conta associada: ${dirInfo.creds.meMasked || 'desconhecida'}. ` +
+          'Se o aparelho foi removido no celular, o servidor responderá 401 (loggedOut) até novo pareamento.',
+        fix: 'Se estiver em loop 401, use a redefinição assistida e escaneie um QR novo.'
       })
     }
 
@@ -581,9 +691,9 @@ export class SessionManager extends EventEmitter {
     if (others.length) {
       problems.push({
         severity: 'warn',
-        title: `Achei ${others.length} outra(s) pasta(s) com cara de sessão`,
-        detail: others.map((o) => `${o.path} (${o.files} arquivos${o.registered === true ? ', registered=true' : o.registered === false ? ', registered=false' : ''})`).join('\n'),
-        fix: 'Confirme qual pasta o SEU código passa no useMultiFileAuthState(...). Apagar a pasta errada é a causa nº1 de "apaguei e não adiantou".'
+        title: `Conflito potencial: ${others.length} outra(s) pasta(s) de sessão detectada(s)`,
+        detail: others.map((o) => `${o.path} (${o.files} arquivos, registered=${o.registered})`).join('\n'),
+        fix: 'Confirme qual diretório o bot principal utiliza para evitar conflito de sessão.'
       })
     }
 
@@ -592,9 +702,9 @@ export class SessionManager extends EventEmitter {
       if (p) {
         problems.push({
           severity: 'info',
-          title: `Resíduo na raiz: ${f}`,
-          detail: 'Se o seu bot usa makeInMemoryStore ou single-file auth, esse arquivo também guarda dados da sessão antiga.',
-          fix: `Marque "apagar store também" no reset, ou apague ${f} à mão com o bot PARADO.`
+          title: `Resíduo de sessão encontrado: ${f}`,
+          detail: 'Pode manter estado antigo caso o bot use store em arquivo único.',
+          fix: `Se necessário, arquive/remova ${f} com o bot parado.`
         })
       }
     }
@@ -603,37 +713,48 @@ export class SessionManager extends EventEmitter {
       problems.push({
         severity: 'info',
         title: `Versão do WhatsApp Web defasada (${this.waVersion.join('.')})`,
-        detail: `O fallback da lib é de ${KNOWN_LATEST_WA_VERSION_INFO.checkedAt === '2026-09-27' ? '04/08/2026' : 'agosto/2026'}; a mais recente confirmada no upstream é ${KNOWN_LATEST_WA_VERSION.join('.')}.`,
-        fix: `Force: makeWASocket({ version: [${KNOWN_LATEST_WA_VERSION.join(', ')}] }) ou WA_VERSION=${KNOWN_LATEST_WA_VERSION.join('.')} npm start`
+        detail: `A mais recente conhecida é ${KNOWN_LATEST_WA_VERSION.join('.')}.`,
+        fix: `Configure WA_VERSION=${KNOWN_LATEST_WA_VERSION.join('.')}`
       })
     }
 
     if (Number(process.versions.node.split('.')[0]) < 20) {
       problems.push({
         severity: 'error',
-        title: `Node ${process.versions.node} é antigo demais`,
-        detail: 'O @boruto_vk7/baileys exige Node >= 20.',
-        fix: 'Atualize o Node (nvm install 22 && nvm use 22).'
+        title: `Node ${process.versions.node} incompatível`,
+        detail: 'Baileys exige Node >= 20.',
+        fix: 'Atualize para Node.js LTS 20 ou 22.'
       })
     }
 
-    const net = await this.netTest()
-    if (!net.ok) {
+    const netRes = skipNetwork
+      ? { skipped: true, ok: true, ms: 0 }
+      : await this.netTest()
+
+    if (!netRes.ok && !netRes.skipped) {
       problems.unshift({
         severity: 'error',
         title: '⛔ Sem rota até web.whatsapp.com (porta 443)',
-        detail: `${net.error || 'falha desconhecida'} — DNS resolveu para: ${net.dns?.join(', ') || 'nada'}. ` +
-          'Sem essa conexão o Baileys nunca recebe o stanza pair-device, ou seja: QR NENHUM aparece, por mais que você apague a sessão.',
-        fix: 'Rode o Session Doctor (ou o seu bot) na máquina/VPS onde a sessão precisa existir, libere saída TCP 443 para *.whatsapp.com e *.whatsapp.net, e desative proxy/VPN/corporate MITM.'
+        detail: `${netRes.error || 'falha desconhecida'}`,
+        fix: 'Libere saída TCP 443 para *.whatsapp.com e *.whatsapp.net.'
       })
     }
 
+    const hasError = problems.some((p) => p.severity === 'error')
+    const hasWarn = problems.some((p) => p.severity === 'warn')
+    const health = hasError ? 'error' : hasWarn ? 'warning' : 'healthy'
+
+    await this.recordHistory('diagnose', `saúde=${health}, problemas=${problems.length}`, hasError ? 'error' : 'ok')
+
     return {
       at: Date.now(),
+      health,
+      diagnoseOnly: this.diagnoseOnly,
       node: process.version,
       lib: this.libVersion,
       waVersion: this.waVersion,
-      net,
+      net: netRes,
+      permissions: permInfo,
       sessionDir: this.sessionDir,
       dir: dirInfo,
       others,
@@ -647,6 +768,53 @@ export class SessionManager extends EventEmitter {
     }
   }
 
+  /** Exporta relatório completamente sanitizado (sem chaves, tokens ou telefones completos). */
+  async exportSanitizedReport(format = 'json', { skipNetwork = false } = {}) {
+    const report = await this.diagnose({ skipNetwork })
+    const sanitized = {
+      generatedAt: new Date(report.at).toISOString(),
+      health: report.health,
+      diagnoseOnly: report.diagnoseOnly,
+      node: report.node,
+      baileysLib: report.lib,
+      waVersion: report.waVersion,
+      permissions: report.permissions,
+      sessionSummary: {
+        exists: report.dir.exists,
+        files: report.dir.files,
+        totalBytes: report.dir.totalBytes,
+        registered: report.dir.creds?.registered ?? false,
+        account: report.dir.creds?.meMasked ?? null,
+        hasNoiseKey: report.dir.creds?.noiseKey ?? false,
+        hasSignedIdentityKey: report.dir.creds?.signedIdentityKey ?? false,
+        credsError: report.dir.credsError
+      },
+      conflictsCount: report.others.length,
+      problems: report.problems,
+      network: report.net,
+      recentHistory: this.getHistory(20)
+    }
+
+    if (format === 'text') {
+      const lines = [
+        '=== SESSION DOCTOR PRO — RELATÓRIO SANITIZADO ===',
+        `Data: ${sanitized.generatedAt}`,
+        `Saúde: ${sanitized.health.toUpperCase()}`,
+        `Node: ${sanitized.node} | Baileys: ${sanitized.baileysLib}`,
+        `Sessão: existe=${sanitized.sessionSummary.exists}, arquivos=${sanitized.sessionSummary.files}, registrada=${sanitized.sessionSummary.registered}, conta=${sanitized.sessionSummary.account || '—'}`,
+        `Permissões: leitura=${sanitized.permissions.readable}, escrita=${sanitized.permissions.writable}, modo=${sanitized.permissions.modeOctal || 'n/a'}`,
+        '',
+        '--- Diagnósticos ---',
+        ...sanitized.problems.map((p) => `[${p.severity.toUpperCase()}] ${p.title}\n  ${p.detail}\n  -> ${p.fix}`),
+        '',
+        '--- Histórico recente ---',
+        ...sanitized.recentHistory.map((h) => `${h.at} [${h.outcome}] ${h.action}: ${h.detail}`)
+      ]
+      return lines.join('\n')
+    }
+    return sanitized
+  }
+
   /* ----------------------------------------------------------------- estado */
 
   toJSON() {
@@ -654,20 +822,21 @@ export class SessionManager extends EventEmitter {
       status: this.status,
       statusLabel: STATUS_LABEL[this.status] || this.status,
       statusDetail: this.statusDetail,
+      diagnoseOnly: this.diagnoseOnly,
       sessionDir: this.sessionDir,
       libVersion: this.libVersion,
       waVersion: this.waVersion,
       waVersionOverride: this.waVersionOverride,
       knownLatestWaVersion: KNOWN_LATEST_WA_VERSION,
-      me: this.me,
+      me: this.me ? { id: maskIdentifier(this.me.id), name: this.me.name ? '[OK]' : null } : null,
       registered: this.registered,
       qr: this.qrDataUrl,
       qrRaw: this.qr,
       qrAt: this.qrAt,
       qrSeq: this.qrSeq,
       qrTimeout: this.qrTimeout,
-      pairingCode: this.pairingCode,
-      pendingPhone: this.pendingPhone,
+      pairingCode: this.pairingCode ? `${this.pairingCode.slice(0, 4)}-${this.pairingCode.slice(4)}` : null,
+      pendingPhone: this.pendingPhone ? maskIdentifier(this.pendingPhone) : null,
       reconnectAttempts: this.reconnectAttempts,
       maxReconnectAttempts: this.maxReconnectAttempts,
       autoWipeOnLogout: this.autoWipeOnLogout,
@@ -675,12 +844,34 @@ export class SessionManager extends EventEmitter {
       running: !!this.sock,
       startedAt: this.startedAt,
       connectedAt: this.connectedAt,
-      logs: this.#logs.slice(-150)
+      logs: this.#logs.slice(-150).map((l) => ({ ...l, msg: sanitizeLogMessage(l.msg) })),
+      history: this.getHistory(30)
     }
   }
 }
 
 /* ------------------------------------------------------------- utilidades */
+
+async function inspectPermissions(dir) {
+  if (!fs.existsSync(dir)) {
+    const parent = path.dirname(dir)
+    const writable = await access(parent, fs.constants.W_OK).then(() => true).catch(() => false)
+    return { exists: false, readable: true, writable, worldAccessible: false, modeOctal: null }
+  }
+  const readable = await access(dir, fs.constants.R_OK).then(() => true).catch(() => false)
+  const writable = await access(dir, fs.constants.W_OK).then(() => true).catch(() => false)
+  let worldAccessible = false
+  let modeOctal = null
+  if (process.platform !== 'win32') {
+    const st = await stat(dir).catch(() => null)
+    if (st) {
+      const mode = st.mode & 0o777
+      modeOctal = `0${mode.toString(8)}`
+      worldAccessible = (mode & 0o077) !== 0
+    }
+  }
+  return { exists: true, readable, writable, worldAccessible, modeOctal }
+}
 
 async function inspectDir(dir) {
   const out = { path: dir, exists: false, files: 0, entries: [], totalBytes: 0, creds: null, credsError: null }
@@ -708,13 +899,14 @@ async function inspectDir(dir) {
   if (fs.existsSync(credsPath)) {
     try {
       const raw = JSON.parse(await readFile(credsPath, 'utf8'))
+      // Nunca expõe chaves privadas ou pairingCode bruto no diagnóstico
       out.creds = {
         registered: !!raw.registered,
-        me: raw.me || null,
+        meMasked: raw.me?.id ? maskIdentifier(raw.me.id) : null,
         noiseKey: !!raw.noiseKey,
         signedIdentityKey: !!raw.signedIdentityKey,
         advSecretKey: !!raw.advSecretKey,
-        pairingCode: raw.pairingCode || null,
+        hasPairingCode: !!raw.pairingCode,
         firstUnuploadedPreKeyId: raw.firstUnuploadedPreKeyId ?? null,
         mtime: (await stat(credsPath).catch(() => null))?.mtimeMs || 0
       }
@@ -756,7 +948,6 @@ async function findOtherSessionDirs(sessionDir, extraScopes = []) {
 
   for (const name of KNOWN_SESSION_DIRS) await consider(path.join(ROOT, name))
 
-  // varre 1 nível acima e 1 nível abaixo (muita gente guarda em ./sessions/<nome-do-bot>)
   for (const scope of [...new Set([ROOT, path.dirname(ROOT), path.dirname(sessionDir), ...extraScopes])]) {
     let entries = []
     try {
@@ -766,7 +957,7 @@ async function findOtherSessionDirs(sessionDir, extraScopes = []) {
     }
     for (const e of entries) {
       if (!e.isDirectory()) continue
-      if (['node_modules', '.git', '.trash', 'public', 'src'].includes(e.name)) continue
+      if (['node_modules', '.git', '.trash', 'public', 'src', 'test'].includes(e.name)) continue
       const abs = path.join(scope, e.name)
       if (fs.existsSync(path.join(abs, 'creds.json'))) await consider(abs)
     }
