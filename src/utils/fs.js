@@ -142,6 +142,19 @@ export async function cleanupTempFiles(dir, maxAgeMs = 3600000, prefix = 'viewer
 }
 
 /**
+ * Restringe permissões de arquivo/diretório em modo síncrono (melhor esforço).
+ * @param {string} targetPath Caminho.
+ * @param {number} [mode=0o600] Modo POSIX.
+ */
+export function restrictPermissionsSync(targetPath, mode = 0o600) {
+  try {
+    fs.chmodSync(targetPath, mode)
+  } catch {
+    /* Windows/Termux sem suporte a chmod */
+  }
+}
+
+/**
  * Espaço livre em bytes para o volume de um caminho.
  * Requer Node.js >= 19.6 (fs.statfs).
  * @param {string} target Caminho de referência.

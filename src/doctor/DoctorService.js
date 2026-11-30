@@ -2,14 +2,13 @@
  * @file src/doctor/DoctorService.js
  * @module doctor
  *
- * Sistema oficial de diagnóstico (`./doctor.sh`).
+ * DOCTOR V3 (`./doctor.sh`)
  *
- * Verifica o ambiente antes da execução do Viewer e produz um relatório
- * com aprovações, avisos, erros e sugestões. Problemas simples são
- * corrigidos automaticamente (diretórios ausentes, configuração incompleta).
- *
- * Privacidade: o relatório nunca exibe IP, localização ou identificadores
- * do aparelho.
+ * - Classifica verificações em `OK`, `WARNING`, `ERROR`, `CRITICAL`.
+ * - Separa explicitamente diagnóstico (`--diagnose-only`) de correções seguras
+ *   e reversíveis (`--fix`: diretórios, permissões, limpeza de órfãos, config).
+ * - Nunca remove sessões ou dados do usuário silenciosamente.
+ * - Gera relatórios em texto e JSON sanitizado (`--json`).
  */
 
 import fs from 'node:fs'
@@ -18,23 +17,22 @@ import path from 'node:path'
 import { ROOT_DIR, APP_VERSION, NODE_VERSION, RELEASE_CHANNELS } from '../constants.js'
 import { getBaileysVersion, getBaileys } from '../lib/baileys.js'
 import { compareSemver } from '../utils/semver.js'
-import { diskSpace } from '../utils/fs.js'
+import { diskSpace, cleanupTempFiles, restrictPermissionsSync } from '../utils/fs.js'
 import { defaults, CONFIG_FILE_NAME, CONFIG_SAMPLE_NAME } from '../config/defaults.js'
-import { mergeConfig } from '../config/Config.js'
+import { mergeConfig, detectUnknownKeys } from '../config/Config.js'
 import { formatBytes } from '../utils/text.js'
 import { gitExecOptions, isGitAuthError, remoteBranchRefspec } from '../utils/git.js'
 
-/** Resultado individual de uma verificação. */
+export const Severity = Object.freeze({
+  OK: 'OK',
+  WARNING: 'WARNING',
+  ERROR: 'ERROR',
+  CRITICAL: 'CRITICAL',
+})
+
 class CheckResult {
-  /**
-   * @param {'pass'|'warn'|'fail'} status Estado.
-   * @param {string} name Nome da verificação.
-   * @param {string} message Detalhe curto.
-   * @param {string} [suggestion] Sugestão de correção.
-   * @param {boolean} [autoFixed] Corrigido automaticamente.
-   */
-  constructor(status, name, message, suggestion = '', autoFixed = false) {
-    this.status = status
+  constructor(severity, name, message, suggestion = '', autoFixed = false) {
+    this.severity = severity
     this.name = name
     this.message = message
     this.suggestion = suggestion
@@ -43,56 +41,111 @@ class CheckResult {
 }
 
 export class DoctorService {
-  constructor() {
+  /**
+   * @param {object} [options]
+   * @param {boolean} [options.fix=false] Executa correções seguras e reversíveis.
+   * @param {boolean} [options.json=false] Emite saída em JSON sanitizado.
+   * @param {boolean} [options.offline=false] Pula verificações de rede/git remoto.
+   */
+  constructor({ fix = false, json = false, offline = false } = {}) {
+    this.fix = fix
+    this.json = json
+    this.offline = offline
     /** @type {CheckResult[]} */
     this.results = []
   }
 
-  /**
-   * Executa todas as verificações e imprime o relatório.
-   * @returns {Promise<number>} Código de saída (0 = saudável, 1 = com erros).
-   */
   async run() {
-    this.#header()
+    this.results = []
+    if (!this.json) this.#header()
 
     await this.#checkNode()
     await this.#checkNpm()
     await this.#checkGit()
     await this.#checkBaileys()
     await this.#checkFiles()
-    await this.#checkDirectories()
+    await this.#checkDirectoriesAndPermissions()
     await this.#checkConfig()
     await this.#checkDatabase()
     await this.#checkSession()
-    await this.#checkWaVersion()
+    await this.#checkTempOrphans()
+    if (!this.offline) await this.#checkWaVersion()
     await this.#checkDisk()
     await this.#checkResources()
     await this.#checkTermux()
-    await this.#checkUpdates()
+    if (!this.offline) await this.#checkUpdates()
 
-    this.#report()
-    return this.results.some((r) => r.status === 'fail') ? 1 : 0
+    if (this.json) {
+      process.stdout.write(this.exportReport('json') + '\n')
+    } else {
+      this.#report()
+    }
+
+    return this.results.some(
+      (r) => r.severity === Severity.ERROR || r.severity === Severity.CRITICAL
+    )
+      ? 1
+      : 0
   }
 
-  /** @param {CheckResult} result */
+  exportReport(format = 'text') {
+    const summary = {
+      ok: this.results.filter((r) => r.severity === Severity.OK).length,
+      warning: this.results.filter((r) => r.severity === Severity.WARNING).length,
+      error: this.results.filter((r) => r.severity === Severity.ERROR).length,
+      critical: this.results.filter((r) => r.severity === Severity.CRITICAL).length,
+    }
+    const payload = {
+      tool: 'Viewer Doctor V3',
+      version: APP_VERSION,
+      generatedAt: new Date().toISOString(),
+      mode: this.fix ? 'diagnose+safe-fix' : 'diagnose-only',
+      platform: `${os.platform()}/${os.arch()}`,
+      node: NODE_VERSION,
+      summary,
+      checks: this.results.map((r) => ({
+        severity: r.severity,
+        name: r.name,
+        message: r.message,
+        suggestion: r.suggestion || null,
+        autoFixed: r.autoFixed,
+      })),
+    }
+
+    if (format === 'json') return JSON.stringify(payload, null, 2)
+
+    const lines = [`VIEWER DOCTOR V3 (v${APP_VERSION}) — modo: ${payload.mode}`]
+    for (const r of this.results) {
+      const fx = r.autoFixed ? ' [CORRIGIDO]' : ''
+      lines.push(`[${r.severity}] ${r.name}: ${r.message}${fx}`)
+      if (r.suggestion) lines.push(`   ↳ ${r.suggestion}`)
+    }
+    lines.push(
+      `Resumo: ${summary.ok} OK • ${summary.warning} WARNING • ${summary.error} ERROR • ${summary.critical} CRITICAL`
+    )
+    return lines.join('\n')
+  }
+
   #add(result) {
     this.results.push(result)
   }
 
   #header() {
-    const line = '═'.repeat(38)
-    process.stdout.write(`\n${line}\n        VIEWER DOCTOR v${APP_VERSION}\n${line}\n\n`)
+    const line = '═'.repeat(42)
+    process.stdout.write(
+      `\n${line}\n      VIEWER DOCTOR V3 (v${APP_VERSION})\n${line}\n` +
+        `Modo: ${this.fix ? 'Diagnóstico + Correções Seguras' : 'Somente Diagnóstico'}\n\n`
+    )
   }
 
-  /** Versão do Node.js (mínimo: 20). */
   async #checkNode() {
     const cmp = compareSemver(NODE_VERSION, '20.0.0')
     if (cmp >= 0) {
-      this.#add(new CheckResult('pass', 'Node.js', `v${NODE_VERSION}`))
+      this.#add(new CheckResult(Severity.OK, 'Node.js', `v${NODE_VERSION}`))
     } else {
       this.#add(
         new CheckResult(
-          'fail',
+          Severity.CRITICAL,
           'Node.js',
           `v${NODE_VERSION} (mínimo: v20 LTS)`,
           'Instale o Node.js LTS 20+: https://nodejs.org'
@@ -101,16 +154,15 @@ export class DoctorService {
     }
   }
 
-  /** npm disponível. */
   async #checkNpm() {
     try {
       const { execFileSync } = await import('node:child_process')
       const version = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim()
-      this.#add(new CheckResult('pass', 'npm', `v${version}`))
+      this.#add(new CheckResult(Severity.OK, 'npm', `v${version}`))
     } catch {
       this.#add(
         new CheckResult(
-          'warn',
+          Severity.WARNING,
           'npm',
           'não encontrado',
           'npm acompanha o Node.js — reinstale o Node.js LTS'
@@ -119,16 +171,15 @@ export class DoctorService {
     }
   }
 
-  /** git (necessário para o sistema de atualização). */
   async #checkGit() {
     try {
       const { execFileSync } = await import('node:child_process')
       const version = execFileSync('git', ['--version'], { encoding: 'utf8' }).trim()
-      this.#add(new CheckResult('pass', 'git', version))
+      this.#add(new CheckResult(Severity.OK, 'git', version))
     } catch {
       this.#add(
         new CheckResult(
-          'warn',
+          Severity.WARNING,
           'git',
           'não encontrado',
           'Sem git o ./update.sh não funciona. No Termux: pkg install git'
@@ -137,35 +188,33 @@ export class DoctorService {
     }
   }
 
-  /** Biblioteca Baileys oficial do projeto. */
   async #checkBaileys() {
     try {
       getBaileys()
-      this.#add(new CheckResult('pass', 'Baileys', `boruto_vk7-baileys v${getBaileysVersion()}`))
+      this.#add(new CheckResult(Severity.OK, 'Baileys', `boruto_vk7-baileys v${getBaileysVersion()}`))
     } catch (error) {
       this.#add(
         new CheckResult(
-          'fail',
+          Severity.CRITICAL,
           'Baileys',
           'não carregável',
-          `Execute: npm install  (${error.message.slice(0, 60)})`
+          `Execute: npm ci (${error.message.slice(0, 60)})`
         )
       )
     }
   }
 
-  /** Integridade dos arquivos essenciais. */
   async #checkFiles() {
     const critical = ['index.js', 'package.json', 'src/bootstrap.js', 'update.sh', 'doctor.sh']
     const missing = critical.filter((file) => !fs.existsSync(path.join(ROOT_DIR, file)))
     if (missing.length === 0) {
       this.#add(
-        new CheckResult('pass', 'Arquivos', `${critical.length} arquivos essenciais presentes`)
+        new CheckResult(Severity.OK, 'Arquivos', `${critical.length} arquivos essenciais presentes`)
       )
     } else {
       this.#add(
         new CheckResult(
-          'fail',
+          Severity.CRITICAL,
           'Arquivos',
           `ausentes: ${missing.join(', ')}`,
           'Reinstale o Viewer ou restaure via git'
@@ -174,33 +223,43 @@ export class DoctorService {
     }
   }
 
-  /** Diretórios do usuário (correção automática). */
-  async #checkDirectories() {
+  async #checkDirectoriesAndPermissions() {
     const dirs = ['session', 'data', 'logs', 'backups', 'tmp', 'plugins']
-    const created = []
-    for (const dir of dirs) {
-      const target = path.join(ROOT_DIR, dir)
-      if (!fs.existsSync(target)) {
+    const missing = dirs.filter((d) => !fs.existsSync(path.join(ROOT_DIR, d)))
+
+    if (missing.length === 0) {
+      this.#add(new CheckResult(Severity.OK, 'Diretórios', 'todos presentes'))
+    } else if (this.fix) {
+      for (const dir of missing) {
+        const target = path.join(ROOT_DIR, dir)
         fs.mkdirSync(target, { recursive: true })
-        created.push(dir)
+        if (dir === 'session' || dir === 'data' || dir === 'logs') {
+          restrictPermissionsSync(target, 0o700)
+        }
       }
-    }
-    if (created.length) {
-      this.#add(new CheckResult('warn', 'Diretórios', `criados: ${created.join(', ')}`, '', true))
+      this.#add(
+        new CheckResult(Severity.WARNING, 'Diretórios', `criados: ${missing.join(', ')}`, '', true)
+      )
     } else {
-      this.#add(new CheckResult('pass', 'Diretórios', 'todos presentes'))
+      this.#add(
+        new CheckResult(
+          Severity.WARNING,
+          'Diretórios',
+          `ausentes: ${missing.join(', ')}`,
+          'Execute `./doctor.sh --fix` ou `npm start` para criar'
+        )
+      )
     }
 
-    // Permissão de escrita na raiz.
     const probe = path.join(ROOT_DIR, '.doctor-probe')
     try {
       fs.writeFileSync(probe, 'ok')
       fs.unlinkSync(probe)
-      this.#add(new CheckResult('pass', 'Permissões', 'escrita na pasta do projeto'))
+      this.#add(new CheckResult(Severity.OK, 'Permissões', 'escrita na pasta do projeto'))
     } catch {
       this.#add(
         new CheckResult(
-          'fail',
+          Severity.ERROR,
           'Permissões',
           'sem permissão de escrita',
           'Verifique as permissões da pasta (No Termux: termux-setup-storage)'
@@ -209,81 +268,96 @@ export class DoctorService {
     }
   }
 
-  /** Consistência da configuração (correção automática de ausências). */
   async #checkConfig() {
     const file = path.join(ROOT_DIR, CONFIG_FILE_NAME)
     if (!fs.existsSync(file)) {
+      if (this.fix) {
+        const sample = path.join(ROOT_DIR, CONFIG_SAMPLE_NAME)
+        if (fs.existsSync(sample)) {
+          fs.copyFileSync(sample, file)
+          restrictPermissionsSync(file, 0o600)
+          this.#add(
+            new CheckResult(
+              Severity.WARNING,
+              'Configuração',
+              'criada a partir do modelo oficial',
+              '',
+              true
+            )
+          )
+          return
+        }
+      }
       this.#add(
         new CheckResult(
-          'warn',
+          Severity.WARNING,
           'Configuração',
           'arquivo ausente (será criado no próximo início)',
-          'O Viewer cria automaticamente a partir do modelo'
+          'Execute `./doctor.sh --fix` ou `npm start`'
         )
       )
       return
     }
+
     try {
       const user = JSON.parse(fs.readFileSync(file, 'utf8'))
       const issues = []
       mergeConfig(defaults, user, (keyPath, reason) => issues.push(`${keyPath} (${reason})`))
-      if (issues.length) {
-        const shown = issues.slice(0, 3).join(', ')
-        const extra = issues.length > 3 ? ` +${issues.length - 3}` : ''
+      const unknown = detectUnknownKeys(defaults, user)
+      if (issues.length || unknown.length) {
+        const shown = [...issues, ...unknown.map((u) => `${u} (desconhecida)`)].slice(0, 3).join(', ')
         this.#add(
           new CheckResult(
-            'warn',
+            Severity.WARNING,
             'Configuração',
-            `${issues.length} chave(s) ausente(s)/inválida(s): ${shown}${extra} — padrões serão usados`,
-            `Revise viewer.config.json (modelo: ${CONFIG_SAMPLE_NAME})`
+            `${issues.length + unknown.length} divergência(s): ${shown}`,
+            'Execute `npm run config:fix` para alinhar sem perder preferências'
           )
         )
       } else {
-        this.#add(new CheckResult('pass', 'Configuração', 'consistente'))
+        this.#add(new CheckResult(Severity.OK, 'Configuração', 'consistente'))
       }
     } catch {
       this.#add(
         new CheckResult(
-          'fail',
+          Severity.ERROR,
           'Configuração',
           'JSON inválido',
-          'Corrija o viewer.config.json (ou remova-o para recriar do modelo)'
+          'Corrija o viewer.config.json (ou faça backup e recrie do modelo)'
         )
       )
     }
   }
 
-  /** Consistência do banco de dados. */
   async #checkDatabase() {
     const file = path.join(ROOT_DIR, 'data', 'viewer.db.json')
     if (!fs.existsSync(file)) {
       this.#add(
-        new CheckResult('pass', 'Banco de dados', 'ainda não criado (normal no primeiro uso)')
+        new CheckResult(Severity.OK, 'Banco de dados', 'ainda não criado (normal no primeiro uso)')
       )
       return
     }
     try {
       JSON.parse(fs.readFileSync(file, 'utf8'))
-      this.#add(new CheckResult('pass', 'Banco de dados', 'íntegro'))
+      this.#add(new CheckResult(Severity.OK, 'Banco de dados', 'íntegro'))
     } catch {
       this.#add(
         new CheckResult(
-          'warn',
+          Severity.ERROR,
           'Banco de dados',
           'corrompido — será isolado no próximo início',
-          'O Viewer preserva a cópia e inicia com banco vazio'
+          'O Viewer preserva a cópia .corrupt e inicia com banco vazio'
         )
       )
     }
   }
 
-  /** Integridade da sessão (sem exibir nada sensível). */
   async #checkSession() {
     const creds = path.join(ROOT_DIR, 'session', 'creds.json')
     if (!fs.existsSync(creds)) {
       this.#add(
         new CheckResult(
-          'warn',
+          Severity.WARNING,
           'Sessão',
           'não pareado ainda',
           'Execute o Viewer e siga o Pairing Code'
@@ -292,64 +366,89 @@ export class DoctorService {
       return
     }
     try {
-      JSON.parse(fs.readFileSync(creds, 'utf8'))
-      this.#add(new CheckResult('pass', 'Sessão', 'credenciais íntegras'))
+      const parsed = JSON.parse(fs.readFileSync(creds, 'utf8'))
+      if (!parsed || typeof parsed !== 'object') throw new Error('formato inválido')
+      this.#add(new CheckResult(Severity.OK, 'Sessão', 'credenciais íntegras'))
     } catch {
       this.#add(
         new CheckResult(
-          'fail',
+          Severity.ERROR,
           'Sessão',
-          'credenciais ilegíveis',
-          'Apague a pasta session/ e pareie novamente'
+          'credenciais ilegíveis/corrompidas (nenhuma sessão foi removida)',
+          'Use o Session Doctor PRO (`npm run doctor`) para reset assistido e novo pareamento'
         )
       )
     }
   }
 
-  /**
-   * Fontes de versão do WhatsApp (o servidor rejeita versões defasadas).
-   * Se nenhuma estiver acessível, o Viewer usa a versão embutida na
-   * biblioteca — que pode ser recusada se estiver antiga.
-   */
+  async #checkTempOrphans() {
+    const tmpDir = path.join(ROOT_DIR, 'tmp')
+    if (!fs.existsSync(tmpDir)) return
+    const orphans = fs.readdirSync(tmpDir).filter((f) => f.startsWith('viewer-'))
+    if (!orphans.length) {
+      this.#add(new CheckResult(Severity.OK, 'Temporários', 'sem arquivos órfãos'))
+      return
+    }
+    if (this.fix) {
+      const removed = await cleanupTempFiles(tmpDir, 60 * 60 * 1000)
+      this.#add(
+        new CheckResult(
+          Severity.WARNING,
+          'Temporários',
+          `${orphans.length} arquivo(s) encontrado(s), ${removed} antigo(s) removido(s)`,
+          '',
+          removed > 0
+        )
+      )
+    } else {
+      this.#add(
+        new CheckResult(
+          Severity.WARNING,
+          'Temporários',
+          `${orphans.length} arquivo(s) em tmp/`,
+          'Execute `./doctor.sh --fix` para limpar órfãos antigos'
+        )
+      )
+    }
+  }
+
   async #checkWaVersion() {
     const sources = [
       'https://api.github.com/repos/WhiskeySockets/Baileys/contents/src/Defaults/baileys-version.json',
       'https://web.whatsapp.com/check-update?version=2.3000.1000000000&platform=web',
-      'https://raw.githubusercontent.com/Itsukichann/Baileys/refs/heads/master/lib/Defaults/baileys-version.json',
     ]
     for (const url of sources) {
       try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(6000) })
+        const response = await fetch(url, { signal: AbortSignal.timeout(4000) })
         if (response.ok) {
-          this.#add(new CheckResult('pass', 'Versão WA', 'fontes de versão acessíveis'))
+          this.#add(new CheckResult(Severity.OK, 'Versão WA', 'fontes de versão acessíveis'))
           return
         }
       } catch {
-        /* tenta a próxima fonte */
+        /* tenta próxima */
       }
     }
     this.#add(
       new CheckResult(
-        'warn',
+        Severity.WARNING,
         'Versão WA',
-        'fontes de versão inacessíveis — será usada a versão embutida',
-        'Se o WhatsApp recusar a conexão (código 405), verifique a internet/rede'
+        'fontes inacessíveis — será usada a versão embutida',
+        'Se o WhatsApp recusar a conexão (405), verifique a internet/rede'
       )
     )
   }
 
-  /** Espaço em disco. */
   async #checkDisk() {
     const space = await diskSpace(ROOT_DIR)
     if (!space) {
-      this.#add(new CheckResult('warn', 'Disco', 'não foi possível medir', ''))
+      this.#add(new CheckResult(Severity.WARNING, 'Disco', 'não foi possível medir', ''))
       return
     }
     const free = formatBytes(space.free)
     if (space.free < 20 * 1024 * 1024) {
       this.#add(
         new CheckResult(
-          'fail',
+          Severity.CRITICAL,
           'Disco',
           `apenas ${free} livres`,
           'Libere espaço: mídias precisam de área temporária'
@@ -358,48 +457,46 @@ export class DoctorService {
     } else if (space.free < 100 * 1024 * 1024) {
       this.#add(
         new CheckResult(
-          'warn',
+          Severity.WARNING,
           'Disco',
           `pouco espaço: ${free} livres`,
           'Libere espaço para downloads confortáveis'
         )
       )
     } else {
-      this.#add(new CheckResult('pass', 'Disco', `${free} livres`))
+      this.#add(new CheckResult(Severity.OK, 'Disco', `${free} livres`))
     }
   }
 
-  /** CPU e memória (informativo). */
   async #checkResources() {
     const freeMem = os.freemem()
     const load = os.loadavg()[0].toFixed(2)
     if (freeMem < 80 * 1024 * 1024) {
       this.#add(
         new CheckResult(
-          'warn',
+          Severity.WARNING,
           'Memória',
           `apenas ${formatBytes(freeMem)} livres`,
-          'Feche aplicativos para evitar quedas'
+          'Considere usar o perfil `low-resource` em viewer.config.json'
         )
       )
     } else {
       this.#add(
-        new CheckResult('pass', 'Memória', `${formatBytes(freeMem)} livres (carga CPU: ${load})`)
+        new CheckResult(Severity.OK, 'Memória', `${formatBytes(freeMem)} livres (carga CPU: ${load})`)
       )
     }
   }
 
-  /** Avisos específicos do Termux. */
   async #checkTermux() {
     const isTermux = process.env.PREFIX?.includes('com.termux') || process.platform === 'android'
     if (!isTermux) return
     const storageOk = fs.existsSync(path.join(os.homedir(), 'storage'))
     if (storageOk) {
-      this.#add(new CheckResult('pass', 'Termux', 'acesso a armazenamento configurado'))
+      this.#add(new CheckResult(Severity.OK, 'Termux', 'acesso a armazenamento configurado'))
     } else {
       this.#add(
         new CheckResult(
-          'warn',
+          Severity.WARNING,
           'Termux',
           'permissões de armazenamento ausentes',
           'Execute: termux-setup-storage'
@@ -408,110 +505,77 @@ export class DoctorService {
     }
   }
 
-  /** Atualizações pendentes (opcional, tolerante a offline). */
   async #checkUpdates() {
     const channel = RELEASE_CHANNELS.stable
     const { execFileSync } = await import('node:child_process')
 
-    // Etapa 1 — baixar o canal. stdin `ignore` + prompts desativados
-    // (utils/git): repositório privado sem credencial falha na hora, em vez
-    // de o git imprimir "Username for 'https://github.com':" e travar o
-    // relatório no meio.
     try {
       execFileSync(
         'git',
         ['fetch', '--depth', '1', 'origin', remoteBranchRefspec(channel.branch)],
-        gitExecOptions({ cwd: ROOT_DIR, timeout: 15000 })
+        gitExecOptions({ cwd: ROOT_DIR, timeout: 10000 })
       )
     } catch (error) {
       const auth = isGitAuthError(error)
       this.#add(
         new CheckResult(
-          'warn',
+          Severity.WARNING,
           'Atualização',
-          auth
-            ? 'não verificada (sem acesso ao repositório)'
-            : 'não verificada (offline ou sem git)',
-          auth
-            ? 'Repositório privado: autentique o git (gh auth login) ou confira update.repoOwner/repoName'
-            : ''
+          auth ? 'não verificada (sem acesso ao repositório)' : 'não verificada (offline ou sem git)',
+          auth ? 'Autentique o git ou confira update.repoOwner/repoName' : ''
         )
       )
       return
     }
 
-    // Etapa 2 — ler a versão publicada. Falha aqui NÃO é rede: o fetch acima
-    // já provou conectividade, então a causa é o conteúdo do branch.
-    let raw
     try {
-      raw = execFileSync(
+      const raw = execFileSync(
         'git',
         ['show', `origin/${channel.branch}:package.json`],
         gitExecOptions({ cwd: ROOT_DIR, stdio: ['ignore', 'pipe', 'ignore'] })
       )
-    } catch {
-      this.#add(
-        new CheckResult(
-          'warn',
-          'Atualização',
-          `branch "${channel.branch}" não publica package.json`,
-          'Nenhuma versão foi publicada nesse canal ainda (repositório só com README?)'
-        )
-      )
-      return
-    }
-
-    try {
       const remote = JSON.parse(raw).version
-      if (!remote) throw new Error('sem versão')
-      if (compareSemver(remote, APP_VERSION) > 0) {
+      if (remote && compareSemver(remote, APP_VERSION) > 0) {
         this.#add(
           new CheckResult(
-            'warn',
+            Severity.WARNING,
             'Atualização',
             `v${remote} disponível (instalada: v${APP_VERSION})`,
             'Execute: ./update.sh'
           )
         )
       } else {
-        this.#add(new CheckResult('pass', 'Atualização', 'sem atualizações pendentes'))
+        this.#add(new CheckResult(Severity.OK, 'Atualização', 'sem atualizações pendentes'))
       }
     } catch {
       this.#add(
         new CheckResult(
-          'warn',
+          Severity.WARNING,
           'Atualização',
-          'package.json remoto ilegível',
-          'Verifique o conteúdo publicado no branch do canal'
+          `branch "${channel.branch}" não publica package.json`
         )
       )
     }
   }
 
-  /** Imprime o relatório final. */
   #report() {
-    const icons = { pass: '✔', warn: '⚠', fail: '✖' }
-    const titles = { pass: 'Verificações aprovadas', warn: 'Avisos', fail: 'Erros encontrados' }
-
-    process.stdout.write('\n──────────────────────────────────────\n')
-    for (const status of ['pass', 'warn', 'fail']) {
-      const group = this.results.filter((r) => r.status === status)
+    const icons = {
+      [Severity.OK]: '✔',
+      [Severity.WARNING]: '⚠',
+      [Severity.ERROR]: '✖',
+      [Severity.CRITICAL]: '‼',
+    }
+    process.stdout.write('──────────────────────────────────────────\n')
+    for (const severity of [Severity.OK, Severity.WARNING, Severity.ERROR, Severity.CRITICAL]) {
+      const group = this.results.filter((r) => r.severity === severity)
       if (!group.length) continue
-      process.stdout.write(`\n${titles[status]} (${group.length})\n`)
+      process.stdout.write(`\n${severity} (${group.length})\n`)
       for (const result of group) {
-        const fixed = result.autoFixed ? ' (corrigido automaticamente)' : ''
-        process.stdout.write(`  ${icons[status]} ${result.name}: ${result.message}${fixed}\n`)
+        const fixed = result.autoFixed ? ' (corrigido com segurança)' : ''
+        process.stdout.write(`  ${icons[severity]} ${result.name}: ${result.message}${fixed}\n`)
         if (result.suggestion) process.stdout.write(`      ↳ ${result.suggestion}\n`)
       }
     }
-
-    const counts = {
-      pass: this.results.filter((r) => r.status === 'pass').length,
-      warn: this.results.filter((r) => r.status === 'warn').length,
-      fail: this.results.filter((r) => r.status === 'fail').length,
-    }
-    process.stdout.write(
-      `\nResumo: ${counts.pass} aprovadas • ${counts.warn} avisos • ${counts.fail} erros\n\n`
-    )
+    process.stdout.write('\n' + this.exportReport('text').split('\n').pop() + '\n\n')
   }
 }

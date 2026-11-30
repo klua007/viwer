@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────
-# Viewer — Sistema oficial de diagnóstico
-# Uso: ./doctor.sh
+# Viewer V2 — Sistema oficial de diagnóstico (Doctor V3)
+# Uso: ./doctor.sh [--fix] [--diagnose-only] [--json] [--offline]
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 cd "$(dirname "$0")"
