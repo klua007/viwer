@@ -49,6 +49,13 @@ export function parseMessage(waMessage) {
     participant: waMessage.key.participant ?? null,
     fromMe: waMessage.key.fromMe === true,
     timestampMs: Number(waMessage.messageTimestamp) * 1000 || Date.now(),
+    text: String(
+      content?.conversation ??
+        content?.extendedTextMessage?.text ??
+        content?.imageMessage?.caption ??
+        content?.videoMessage?.caption ??
+        ''
+    ).trim(),
     raw: waMessage,
     quoted: null,
     reaction: null,
