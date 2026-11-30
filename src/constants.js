@@ -48,12 +48,28 @@ export const PAIRING_PLATFORM_DISPLAY = 'Viewer'
 
 /**
  * Canais de lançamento conhecidos.
- * Apenas `stable` está ativo nesta versão; os demais permanecem preparados.
+ * Todos preparados; canal ativo é definido em configuração (`update.channel`).
  */
 export const RELEASE_CHANNELS = Object.freeze({
   stable: Object.freeze({ branch: 'main', active: true, label: 'Stable' }),
-  beta: Object.freeze({ branch: 'beta', active: false, label: 'Beta' }),
-  dev: Object.freeze({ branch: 'develop', active: false, label: 'Development' }),
+  beta: Object.freeze({ branch: 'beta', active: true, label: 'Beta' }),
+  dev: Object.freeze({ branch: 'develop', active: true, label: 'Development' }),
+})
+
+/**
+ * Estados formais da máquina de estados de conexão (Connection Engine V2).
+ */
+export const CONNECTION_STATES = Object.freeze({
+  INITIALIZING: 'INITIALIZING',
+  CONNECTING: 'CONNECTING',
+  PAIRING: 'PAIRING',
+  CONNECTED: 'CONNECTED',
+  RECONNECTING: 'RECONNECTING',
+  DISCONNECTED: 'DISCONNECTED',
+  SESSION_INVALID: 'SESSION_INVALID',
+  AUTHENTICATION_REQUIRED: 'AUTHENTICATION_REQUIRED',
+  ERROR: 'ERROR',
+  STOPPED: 'STOPPED',
 })
 
 /**
@@ -64,22 +80,33 @@ export const EVENTS = Object.freeze({
   STARTED: 'viewer:started',
   STOPPING: 'viewer:stopping',
   STOPPED: 'viewer:stopped',
+  MODULE_STATE: 'viewer:module:state',
+  INTERNAL_ERROR: 'viewer:internal-error',
+  FATAL_ERROR: 'viewer:fatal-error',
   LOG_ENTRY: 'log:entry',
   CONNECTION_STATE: 'connection:state',
   CONNECTION_PAIRING: 'connection:pairing',
+  CONNECTION_QR: 'connection:qr',
   CONNECTION_SOCKET: 'connection:socket',
+  CONNECTION_NETWORK_DIAG: 'connection:network-diag',
   WA_MESSAGE: 'wa:message',
   WA_REACTION: 'wa:reaction',
   VO_DETECTED: 'viewer:viewonce:detected',
   RECOVERY_START: 'viewer:recovery:start',
   RECOVERY_DOWNLOAD_START: 'viewer:recovery:download:start',
+  RECOVERY_DOWNLOAD_PROGRESS: 'viewer:recovery:download:progress',
   RECOVERY_DOWNLOAD_COMPLETE: 'viewer:recovery:download:complete',
   RECOVERY_SEND_START: 'viewer:recovery:send:start',
   RECOVERY_SEND_COMPLETE: 'viewer:recovery:send:complete',
   RECOVERY_COMPLETE: 'viewer:recovery:complete',
   RECOVERY_SKIPPED: 'viewer:recovery:skipped',
   RECOVERY_ERROR: 'viewer:recovery:error',
+  QUEUE_UPDATED: 'core:queue:updated',
+  CIRCUIT_STATE: 'core:circuit:state',
   STATS_UPDATED: 'stats:updated',
   NOTIFICATION: 'notification:new',
   PLUGINS_LOADED: 'plugins:loaded',
+  PLUGIN_ERROR: 'plugins:error',
+  MENU_COMMAND: 'menu:command',
+  THEME_CHANGED: 'terminal:theme:changed',
 })
