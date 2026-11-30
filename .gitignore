@@ -16,6 +16,7 @@ viewer.config.json.*.bak
 *.bak
 plugins/*
 !plugins/README.md
+!plugins/0*.js
 
 # ⚠️ Credenciais/sessão do WhatsApp — NUNCA versionar (Viewer e session-doctor)
 auth/
