@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────
 # Viewer V2 — Inicialização segura
-# Uso: ./start.sh
+# Uso: ./start.sh [--supervised]
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,6 +15,11 @@ NODE_MAJOR=$(node -e "process.stdout.write(String(process.versions.node.split('.
 if [ "$NODE_MAJOR" -lt 20 ]; then
   echo "[VIEWER] Node.js v$NODE_MAJOR detectado (mínimo v20)."
   exit 1
+fi
+
+if [ "${1:-}" = "--supervised" ]; then
+  shift
+  exec node scripts/supervisor.js "$@"
 fi
 
 exec node index.js "$@"

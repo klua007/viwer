@@ -166,6 +166,27 @@ export const defaults = {
       'update-completed': true,
     },
   },
+
+  supervisor: {
+    enabled: true,
+    watchdogEnabled: true,
+    heartbeatIntervalMs: 10000,
+    heartbeatTimeoutMs: 45000,
+    maxMemoryMB: 450,
+    maxEventLoopLagMs: 5000,
+    restartOnCrash: true,
+    restartOnUnhealthy: true,
+    baseRestartDelayMs: 3000,
+    maxRestartDelayMs: 60000,
+    restartBackoffMultiplier: 2,
+    restartJitter: true,
+    stableResetAfterMs: 300000,
+    maxRestartsPerWindow: 10,
+    restartWindowMs: 600000,
+    autoStart: false,
+    wakeLock: false,
+    runtimeDir: 'data/runtime',
+  },
 }
 
 export const PROTECTED_PATHS = Object.freeze([

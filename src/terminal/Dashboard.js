@@ -14,6 +14,7 @@
  */
 
 import os from 'node:os'
+import path from 'node:path'
 import { bus } from '../core/EventBus.js'
 import {
   EVENTS,
@@ -23,6 +24,10 @@ import {
   RELEASE_CHANNELS,
   ROOT_DIR,
 } from '../constants.js'
+import { readSupervisorStatus } from '../supervisor/Diagnostics.js'
+import { readHeartbeatFile, evaluateHealth } from '../supervisor/Heartbeat.js'
+import { isTermuxEnvironment, resolveTermuxPaths } from '../supervisor/TermuxService.js'
+import fs from 'node:fs'
 import { getBaileysVersion } from '../lib/baileys.js'
 import {
   box,
@@ -338,12 +343,68 @@ export class Dashboard {
 
     const footer = center(th.muted('Ctrl+C para encerrar • Tema: ' + th.displayName), width)
 
+    const runtimeDir = path.resolve(
+      ROOT_DIR,
+      this.config.get('supervisor.runtimeDir') || 'data/runtime'
+    )
+    const supStatus = readSupervisorStatus(path.join(runtimeDir, 'supervisor-status.json'))
+    const hb = readHeartbeatFile(path.join(runtimeDir, 'heartbeat.json'))
+    const healthEval = hb
+      ? evaluateHealth(hb, {
+          heartbeatTimeoutMs: this.config.get('supervisor.heartbeatTimeoutMs') ?? 45000,
+          maxMemoryMB: this.config.get('supervisor.maxMemoryMB') ?? 450,
+          maxEventLoopLagMs: this.config.get('supervisor.maxEventLoopLagMs') ?? 5000,
+        })
+      : { status: 'HEALTHY', ageMs: 0 }
+    const supOnline = Boolean(supStatus && supStatus.state !== 'STOPPED')
+    const termuxPaths = resolveTermuxPaths()
+    const termuxSvcStatus = isTermuxEnvironment()
+      ? fs.existsSync(termuxPaths.runFile)
+        ? 'INSTALLED'
+        : 'NOT_INSTALLED'
+      : 'DESKTOP/LINUX'
+    const lastRecText = supStatus?.lastRecoveryReason
+      ? `${supStatus.lastRecoveryReason.slice(0, 26)}`
+      : 'nenhuma'
+
+    const supBox = box(
+      'SUPERVISOR',
+      [
+        this.#row(
+          'SUPERVISOR / PROC',
+          `${supOnline ? th.ok('ONLINE') : th.muted('STANDALONE')} • ${th.ok('RUNNING')} (PID ${process.pid})`
+        ),
+        this.#row(
+          'HEALTH / HEARTBEAT',
+          `${healthEval.status === 'HEALTHY' ? th.ok(healthEval.status) : th.warn(healthEval.status)} • ${
+            hb ? `${Math.round((Date.now() - hb.ts) / 1000)}s atrás` : 'ativo'
+          }`
+        ),
+        this.#row(
+          'RESTARTS / MOTIVO',
+          th.value(`${supStatus?.totalRestarts ?? 0} • ${lastRecText}`)
+        ),
+        this.#row(
+          'WATCHDOG / BOOT',
+          th.value(
+            `${supOnline && supStatus?.watchdogEnabled !== false ? 'ACTIVE' : 'PASSIVE'} • AUTOSTART ${
+              this.config.get('supervisor.autoStart') ? 'ON' : 'OFF'
+            } • WAKE ${supStatus?.wakeLockActive ? 'ON' : 'OFF'}`
+          )
+        ),
+        this.#row('TERMUX SERVICE', th.value(termuxSvcStatus)),
+      ],
+      width,
+      boxOpts
+    )
+
     const variants = [
-      { logo: true, logs: this.maxLogLines, sys: true, res: true },
-      { logo: true, logs: 4, sys: true, res: true },
-      { logo: false, logs: 4, sys: true, res: true },
-      { logo: false, logs: 3, sys: true, res: false },
-      { logo: false, logs: 3, sys: false, res: false },
+      { logo: true, logs: this.maxLogLines, sys: true, res: true, sup: true },
+      { logo: true, logs: 4, sys: true, res: true, sup: true },
+      { logo: false, logs: 4, sys: true, res: true, sup: true },
+      { logo: false, logs: 4, sys: true, res: true, sup: false },
+      { logo: false, logs: 3, sys: true, res: false, sup: false },
+      { logo: false, logs: 3, sys: false, res: false, sup: false },
     ]
 
     for (const variant of variants) {
@@ -359,6 +420,7 @@ export class Dashboard {
       const lines = [
         ...(variant.logo ? headerFull : headerCompact),
         ...connBox,
+        ...(variant.sup ? supBox : []),
         ...(variant.sys ? sysBox : []),
         ...(variant.res ? resBox : []),
         ...actBox,

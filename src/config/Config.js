@@ -101,6 +101,40 @@ export function mergeConfig(base, user, onIssue = () => {}) {
   return deepMerge(base, user, '', onIssue)
 }
 
+/** Valida e normaliza limites numéricos da seção `supervisor`. */
+export function validateSupervisorConfig(values, onWarn = () => {}) {
+  const sup = values?.supervisor
+  if (!sup || typeof sup !== 'object') return values
+
+  const clampMin = (key, min, fallback) => {
+    if (!Number.isFinite(sup[key]) || sup[key] < min) {
+      onWarn(`config.supervisor.${key} (${sup[key]}) abaixo do mínimo (${min}) → ${fallback}`)
+      sup[key] = fallback
+    }
+  }
+
+  clampMin('heartbeatIntervalMs', 500, defaults.supervisor.heartbeatIntervalMs)
+  clampMin('heartbeatTimeoutMs', 2000, defaults.supervisor.heartbeatTimeoutMs)
+  clampMin('maxMemoryMB', 64, defaults.supervisor.maxMemoryMB)
+  clampMin('maxEventLoopLagMs', 200, defaults.supervisor.maxEventLoopLagMs)
+  clampMin('baseRestartDelayMs', 500, defaults.supervisor.baseRestartDelayMs)
+  clampMin('maxRestartDelayMs', 1000, defaults.supervisor.maxRestartDelayMs)
+  clampMin('restartBackoffMultiplier', 1, defaults.supervisor.restartBackoffMultiplier)
+  clampMin('stableResetAfterMs', 1000, defaults.supervisor.stableResetAfterMs)
+  clampMin('maxRestartsPerWindow', 1, defaults.supervisor.maxRestartsPerWindow)
+  clampMin('restartWindowMs', 5000, defaults.supervisor.restartWindowMs)
+
+  if (sup.heartbeatTimeoutMs <= sup.heartbeatIntervalMs) {
+    sup.heartbeatTimeoutMs = sup.heartbeatIntervalMs * 3
+    onWarn(`config.supervisor.heartbeatTimeoutMs ajustado para ${sup.heartbeatTimeoutMs}ms (> heartbeatIntervalMs)`)
+  }
+  if (sup.maxRestartDelayMs < sup.baseRestartDelayMs) {
+    sup.maxRestartDelayMs = sup.baseRestartDelayMs
+    onWarn(`config.supervisor.maxRestartDelayMs ajustado para ${sup.maxRestartDelayMs}ms`)
+  }
+  return values
+}
+
 export function normalizeLegacyValues(values, onWarn = () => {}) {
   const owner = values?.update?.repoOwner
   if (typeof owner === 'string' && LEGACY_REPO_OWNERS.has(owner)) {
@@ -110,6 +144,7 @@ export function normalizeLegacyValues(values, onWarn = () => {}) {
         `(atualize ${CONFIG_FILE_NAME} para silenciar)`
     )
   }
+  validateSupervisorConfig(values, onWarn)
   return values
 }
 

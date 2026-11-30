@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────
+# Viewer V2 — CLI de gerenciamento do serviço 24/7
+# Uso: ./viewerctl <start|stop|restart|status|logs|health|enable|disable|install-service|uninstall-service|repair>
+# ─────────────────────────────────────────────────────────────
+set -euo pipefail
+cd "$(dirname "$0")"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "[VIEWER] Node.js não encontrado. Instale o Node.js LTS (20+)."
+  exit 1
+fi
+
+exec node scripts/viewerctl.js "$@"

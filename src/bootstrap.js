@@ -2,18 +2,15 @@
  * @file src/bootstrap.js
  * @module bootstrap
  *
- * Orquestra a inicialização do Viewer V2 usando LifecycleManager e ErrorHandler:
- *   - inicialização em estágios (config, db, stats, cache, connection, pipeline, menu, plugins, dashboard)
- *   - limpeza de temporários órfãos na inicialização e encerramento
- *   - encerramento gracioso em ordem reversa com timeouts
- *   - contenção de falhas não fatais e desligamento limpo em falhas fatais
+ * Orquestra a inicialização do Viewer V2 usando LifecycleManager, ErrorHandler,
+ * InstanceLock (anti-duplicidade) e HeartbeatEmitter (supervisão 24/7).
  */
 
 import path from 'node:path'
 import { bus } from './core/EventBus.js'
 import { ErrorHandler } from './core/ErrorHandler.js'
 import { LifecycleManager } from './core/Lifecycle.js'
-import { EVENTS, APP_NAME, APP_VERSION, ROOT_DIR } from './constants.js'
+import { EVENTS, APP_NAME, APP_VERSION, ROOT_DIR, EXIT_CODES } from './constants.js'
 import { announce } from './terminal/banner.js'
 import { Dashboard } from './terminal/Dashboard.js'
 import { loadConfig } from './config/Config.js'
@@ -27,6 +24,8 @@ import { registerEventBridge } from './events/index.js'
 import { Connection } from './connection/Connection.js'
 import { PluginLoader } from './plugins/PluginLoader.js'
 import { MenuManager } from './menu/index.js'
+import { InstanceLock } from './supervisor/InstanceLock.js'
+import { HeartbeatEmitter } from './supervisor/Heartbeat.js'
 import { getBaileys, getBaileysVersion } from './lib/baileys.js'
 import { ensureDir, cleanupTempFiles } from './utils/fs.js'
 import { setLanguage, t } from './i18n/index.js'
@@ -45,6 +44,8 @@ const runtime = {
   plugins: null,
   menu: null,
   dashboard: null,
+  instanceLock: null,
+  heartbeat: null,
   unbridgeEvents: null,
   stopping: false,
 }
@@ -53,7 +54,7 @@ export async function bootstrap() {
   announce(`${APP_NAME} v${APP_VERSION} — ${t('app.starting')}`)
 
   runtime.errorHandler = new ErrorHandler({
-    onFatal: (reason) => void shutdown(reason),
+    onFatal: (reason) => void shutdown(reason, EXIT_CODES.GENERIC_ERROR),
   })
   registerSafetyNets(runtime.errorHandler)
 
@@ -63,7 +64,12 @@ export async function bootstrap() {
 
   // ── Verificando dependências ────────────────────────────────────────────
   announce(t('app.checkingDependencies'), 'pending')
-  getBaileys()
+  try {
+    getBaileys()
+  } catch (error) {
+    log.error(`falha crítica de dependência: ${error.message}`)
+    process.exit(EXIT_CODES.DEPENDENCY_ERROR)
+  }
   announce(`${t('app.checkingDependencies')} (Baileys ${getBaileysVersion()})`)
 
   // ── Carregando configuração e infraestrutura ────────────────────────────
@@ -74,6 +80,31 @@ export async function bootstrap() {
   configureLogger(config.get('logs'))
   configureNotifications(config.get('notifications'))
 
+  const runtimeDir = config.resolvePath(config.get('supervisor.runtimeDir') || 'data/runtime')
+  await ensureDir(runtimeDir)
+
+  // ── Proteção contra execução duplicada (serviço + npm start simultâneos) ─
+  runtime.instanceLock = new InstanceLock({
+    lockFile: path.join(runtimeDir, 'viewer.pid'),
+    role: 'viewer',
+    expectedHints: ['node', 'index.js'],
+  })
+  const lockRes = runtime.instanceLock.acquire({
+    supervised: process.env.VIEWER_SUPERVISED === '1',
+  })
+  if (!lockRes.acquired) {
+    const holderPid = lockRes.holder?.pid ?? '?'
+    log.error(
+      `outra instância do Viewer já está ativa (PID ${holderPid}). ` +
+        'Use `./viewerctl status` para inspecionar ou `./viewerctl stop` antes de iniciar outra.'
+    )
+    closeLogger()
+    process.exit(EXIT_CODES.DUPLICATE_INSTANCE)
+  }
+  if (lockRes.staleCleaned) {
+    log.warn('lock obsoleto de execução anterior removido automaticamente')
+  }
+
   for (const dirKey of ['connection.sessionDir', 'media.tempDir', 'logs.dir', 'database.file']) {
     const value = config.get(dirKey)
     const target =
@@ -83,7 +114,6 @@ export async function bootstrap() {
     await ensureDir(target)
   }
 
-  // Remove arquivos temporários órfãos de execuções interrompidas
   const cleanedTemp = await cleanupTempFiles(config.resolvePath(config.get('media.tempDir')), 0)
   if (cleanedTemp > 0) log.info(`${cleanedTemp} arquivo(s) temporário(s) órfão(s) removido(s)`)
 
@@ -188,6 +218,23 @@ export async function bootstrap() {
     stop: async () => runtime.connection.close(),
   })
 
+  lifecycle.register('heartbeat', {
+    critical: false,
+    start: () => {
+      runtime.heartbeat = new HeartbeatEmitter({
+        file: path.join(runtimeDir, 'heartbeat.json'),
+        intervalMs: config.get('supervisor.heartbeatIntervalMs') ?? 10000,
+        collectProvider: () => ({
+          connection: runtime.connection.getStatus(),
+          db: runtime.db.getHealth(),
+          lifecycle: lifecycle.getStatuses(),
+        }),
+      })
+      runtime.heartbeat.start()
+    },
+    stop: () => runtime.heartbeat?.stop(),
+  })
+
   lifecycle.register('dashboard', {
     critical: false,
     start: () => {
@@ -214,7 +261,7 @@ export async function bootstrap() {
   log.info('sistema operacional')
 }
 
-export async function shutdown(reason = 'sinal recebido') {
+export async function shutdown(reason = 'sinal recebido', exitCode = EXIT_CODES.OK) {
   if (runtime.stopping) return
   runtime.stopping = true
   bus.emit(EVENTS.STOPPING, { reason })
@@ -227,11 +274,13 @@ export async function shutdown(reason = 'sinal recebido') {
     }
   } catch (error) {
     log.error(`erro durante encerramento: ${error.message}`)
+  } finally {
+    runtime.instanceLock?.release()
   }
 
   bus.emit(EVENTS.STOPPED)
   closeLogger()
-  setTimeout(() => process.exit(0), 300).unref()
+  setTimeout(() => process.exit(exitCode), 300).unref()
 }
 
 function registerSafetyNets(errorHandler) {
@@ -242,10 +291,12 @@ function registerSafetyNets(errorHandler) {
     const err = reason instanceof Error ? reason : new Error(String(reason))
     errorHandler.handle(err, 'unhandledRejection')
   })
-  process.on('SIGINT', () => void shutdown('SIGINT'))
-  process.on('SIGTERM', () => void shutdown('SIGTERM'))
+  process.on('SIGINT', () => void shutdown('SIGINT', EXIT_CODES.OK))
+  process.on('SIGTERM', () => void shutdown('SIGTERM', EXIT_CODES.OK))
 
   bus.safeOn(EVENTS.STOPPING, ({ reason }) => {
-    if (reason === 'logged-out') void shutdown('sessão encerrada')
+    if (reason === 'logged-out') {
+      void shutdown('sessão encerrada', EXIT_CODES.SESSION_INVALID)
+    }
   })
 }

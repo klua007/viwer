@@ -72,6 +72,16 @@ export const CONNECTION_STATES = Object.freeze({
   STOPPED: 'STOPPED',
 })
 
+/** Códigos de saída estruturados entre processo Viewer e Supervisor. */
+export const EXIT_CODES = Object.freeze({
+  OK: 0,
+  GENERIC_ERROR: 1,
+  SESSION_INVALID: 10,
+  CONFIG_ERROR: 11,
+  DEPENDENCY_ERROR: 12,
+  DUPLICATE_INSTANCE: 13,
+})
+
 /**
  * Prefixos de eventos internos do Viewer (contrato entre módulos).
  * Centralizado para evitar strings mágicas espalhadas.
@@ -83,6 +93,9 @@ export const EVENTS = Object.freeze({
   MODULE_STATE: 'viewer:module:state',
   INTERNAL_ERROR: 'viewer:internal-error',
   FATAL_ERROR: 'viewer:fatal-error',
+  SUPERVISOR_HEARTBEAT: 'supervisor:heartbeat',
+  SUPERVISOR_HEALTH: 'supervisor:health',
+  SUPERVISOR_RESTART: 'supervisor:restart',
   LOG_ENTRY: 'log:entry',
   CONNECTION_STATE: 'connection:state',
   CONNECTION_PAIRING: 'connection:pairing',

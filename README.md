@@ -166,6 +166,7 @@ Arquitetura modular orientada a eventos, detalhes em
 - **Dashboard Terminal V3**: 6 temas (`VOID PURPLE`, `MATRIX GREEN`, `OCEAN BLUE`, `CRIMSON RED`, `MINIMAL WHITE`, `MONOCHROME`), fallback ASCII/sem cores e renderização diferencial com redução real de ~97,75% em bytes escritos no terminal (ver [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)).
 - **Menu V2 & Comandos**: `/menu`, `/status`, `/ping`, `/version`, `/help`, `/stats`, `/config`, `/health`, `/session`, `/plugins`, `/logs`, `/theme`, `/language`, `/backup`, `/about` (com bloqueio de terceiros no WhatsApp e confirmação explícita para ações destrutivas).
 - **Plugin Engine V2**: manifesto com permissões declaradas, dependências e isolamento de falhas, acompanhado de 5 plugins oficiais em `plugins/`.
+- **Supervisor & Serviço 24/7**: watchdog independente (`./viewerctl start|stop|status|health|logs|repair`), backoff exponencial, trava anti-duplicidade (`InstanceLock`) e suporte nativo a `termux-services` (`runit`) e `Termux:Boot` opcional.
 
 ## Sistema de atualização (Update Engine V3)
 
@@ -191,6 +192,9 @@ npm start          # painel web autenticado em http://127.0.0.1:3000
 
 ## Documentação Complementar
 
+- [`docs/SUPERVISOR.md`](docs/SUPERVISOR.md) — Supervisor independente, Watchdog, backoff e `./viewerctl`
+- [`docs/TERMUX_AUTOSTART.md`](docs/TERMUX_AUTOSTART.md) — Serviço 24/7 no Termux (`runit`), `Termux:Boot` e bateria Android
+- [`docs/RECOVERY.md`](docs/RECOVERY.md) — Categorias de falha, preservação de sessão e reparo seguro
 - [`docs/MASTER_PROGRESS.md`](docs/MASTER_PROGRESS.md) — estado consolidado das 10 fases
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) — visão técnica e próximos passos
 - [`docs/SECURITY.md`](docs/SECURITY.md) — garantias de privacidade e controles de acesso
