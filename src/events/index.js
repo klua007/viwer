@@ -3,18 +3,10 @@
  * @module events
  *
  * Ponte entre os eventos da biblioteca (socket) e o barramento interno.
- * Aqui nascem os dois métodos oficiais de recuperação:
  *
- * - MÉTODO 1 (RESPOSTA):  o número conectado responde uma View Once →
- *   `messages.upsert` com `contextInfo.quotedMessage`.
- * - MÉTODO 2 (REAÇÃO):   o número conectado reage a uma View Once →
- *   evento `messages.reaction` (e `reactionMessage` no upsert, deduplicado).
- *
- * Qualquer emoji/reação suportada pelo WhatsApp funciona — não há filtro
- * de emoji; reações vazias (remoção) são ignoradas.
- *
- * O comportamento é idêntico em conversas privadas e grupos: a identificação
- * usa sempre o JID do chat + stanzaId, sem distinção.
+ * Garante que listeners de sockets anteriores sejam removidos antes de
+ * anexar em um novo socket (proteção contra vazamento de listeners e
+ * processamento duplicado em reconexões).
  */
 
 import { bus } from '../core/EventBus.js'
@@ -28,23 +20,42 @@ const log = createLogger('EVENTOS')
 /**
  * Registra a ponte de eventos.
  * Os listeners são reanexados automaticamente a cada novo socket
- * (reconexões), sem duplicação.
+ * (reconexões), removendo os anteriores sem duplicação.
  *
  * @param {object} deps Dependências.
  * @param {import('../viewer/pipeline.js').RecoveryPipeline} deps.pipeline Pipeline.
  * @param {import('../cache/MessageCache.js').MessageCache} deps.cache Cache.
  * @param {import('../stats/Stats.js').Stats} deps.stats Estatísticas.
  * @param {import('../config/Config.js').Config} deps.config Configuração.
+ * @returns {() => void} Função para desregistrar a ponte de eventos.
  */
 export function registerEventBridge({ pipeline, cache, stats, config }) {
-  bus.safeOn(EVENTS.CONNECTION_SOCKET, ({ sock }) => attachSocket(sock))
+  let activeSock = null
+  let activeUpsertHandler = null
+  let activeReactionHandler = null
+
+  function detachSocket() {
+    if (!activeSock?.ev) return
+    if (activeUpsertHandler) activeSock.ev.off?.('messages.upsert', activeUpsertHandler)
+    if (activeReactionHandler) activeSock.ev.off?.('messages.reaction', activeReactionHandler)
+    activeSock = null
+    activeUpsertHandler = null
+    activeReactionHandler = null
+  }
+
+  const busHandler = bus.safeOn(EVENTS.CONNECTION_SOCKET, ({ sock }) => {
+    detachSocket()
+    if (sock) attachSocket(sock)
+  })
 
   /**
    * Anexa listeners ao socket recém-criado.
    * @param {object} sock Socket Baileys.
    */
   function attachSocket(sock) {
-    sock.ev.on('messages.upsert', ({ messages }) => {
+    activeSock = sock
+
+    activeUpsertHandler = ({ messages }) => {
       for (const message of messages ?? []) {
         try {
           handleUpsert(message)
@@ -52,9 +63,9 @@ export function registerEventBridge({ pipeline, cache, stats, config }) {
           log.error(`falha ao processar mensagem: ${error.message}`)
         }
       }
-    })
+    }
 
-    sock.ev.on('messages.reaction', (items) => {
+    activeReactionHandler = (items) => {
       for (const item of items ?? []) {
         try {
           handleReactionEvent(item)
@@ -62,7 +73,10 @@ export function registerEventBridge({ pipeline, cache, stats, config }) {
           log.error(`falha ao processar reação: ${error.message}`)
         }
       }
-    })
+    }
+
+    sock.ev.on('messages.upsert', activeUpsertHandler)
+    sock.ev.on('messages.reaction', activeReactionHandler)
 
     log.debug('listeners anexados ao socket')
   }
@@ -143,8 +157,6 @@ export function registerEventBridge({ pipeline, cache, stats, config }) {
     if (!reaction?.key?.fromMe) return // apenas reações do número conectado
     if (!reaction.text) return // remoção de reação — nada a fazer
     if (!key?.id) return
-    // Em alguns chats o reactionMessage.key chega sem remoteJid — a reação
-    // só pode apontar para o próprio chat onde ocorreu.
     const targetJid = key.remoteJid || reaction.key?.remoteJid
     if (!targetJid) return
 
@@ -154,5 +166,10 @@ export function registerEventBridge({ pipeline, cache, stats, config }) {
       chatJid: targetJid,
       targetKey: { remoteJid: targetJid, id: key.id },
     })
+  }
+
+  return () => {
+    detachSocket()
+    bus.safeOff(EVENTS.CONNECTION_SOCKET, busHandler)
   }
 }
