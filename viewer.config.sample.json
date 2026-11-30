@@ -1,13 +1,15 @@
 {
+  "schemaVersion": 2,
   "viewer": {
     "language": "pt-BR",
-    "theme": "default"
+    "theme": "void-purple",
+    "profile": "balanced"
   },
   "connection": {
     "phoneNumber": "",
     "customPairingCode": "",
     "sessionDir": "session",
-    "browser": ["Ubuntu", "Viewer", "1.0.0"],
+    "browser": ["Ubuntu", "Viewer", "2.0.0"],
     "reconnect": {
       "enabled": true,
       "maxAttempts": 0,
@@ -26,6 +28,8 @@
   "media": {
     "tempDir": "tmp",
     "maxFileSizeMB": 200,
+    "maxConcurrent": 2,
+    "maxQueueSize": 50,
     "downloadTimeoutMs": 180000,
     "sendTimeoutMs": 180000
   },
@@ -39,7 +43,8 @@
     "fileEnabled": true,
     "dir": "logs",
     "maxFileSizeMB": 5,
-    "maxFiles": 5
+    "maxFiles": 5,
+    "retentionDays": 14
   },
   "dashboard": {
     "enabled": true,
@@ -64,6 +69,20 @@
     "enabled": true,
     "dir": "plugins"
   },
-  "menu": { "enabled": false },
-  "notifications": { "enabled": true }
+  "menu": {
+    "enabled": true,
+    "adminJids": []
+  },
+  "notifications": {
+    "enabled": true,
+    "rateLimitMs": 10000,
+    "events": {
+      "new-version": true,
+      "critical-error": true,
+      "database-corrupted": true,
+      "low-disk-space": true,
+      "session-expired": true,
+      "update-completed": true
+    }
+  }
 }

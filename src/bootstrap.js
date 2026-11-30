@@ -2,20 +2,23 @@
  * @file src/bootstrap.js
  * @module bootstrap
  *
- * Orquestra a inicialização do Viewer na ordem correta e mantém o núcleo
- * pequeno: cada módulo é criado e ligado aqui, sem lógica de negócio.
- *
- * Sequência:
- *   Inicializando → Verificando dependências → Carregando módulos →
- *   Carregando plugins → Preparando conexão → Pairing/Sessão → Dashboard
+ * Orquestra a inicialização do Viewer V2 usando LifecycleManager e ErrorHandler:
+ *   - inicialização em estágios (config, db, stats, cache, connection, pipeline, menu, plugins, dashboard)
+ *   - limpeza de temporários órfãos na inicialização e encerramento
+ *   - encerramento gracioso em ordem reversa com timeouts
+ *   - contenção de falhas não fatais e desligamento limpo em falhas fatais
  */
 
+import path from 'node:path'
 import { bus } from './core/EventBus.js'
+import { ErrorHandler } from './core/ErrorHandler.js'
+import { LifecycleManager } from './core/Lifecycle.js'
 import { EVENTS, APP_NAME, APP_VERSION, ROOT_DIR } from './constants.js'
 import { announce } from './terminal/banner.js'
 import { Dashboard } from './terminal/Dashboard.js'
 import { loadConfig } from './config/Config.js'
 import { configureLogger, createLogger, closeLogger } from './logger/index.js'
+import { configureNotifications } from './notifications/index.js'
 import { Database } from './database/Database.js'
 import { Stats } from './stats/Stats.js'
 import { MessageCache } from './cache/MessageCache.js'
@@ -25,49 +28,51 @@ import { Connection } from './connection/Connection.js'
 import { PluginLoader } from './plugins/PluginLoader.js'
 import { MenuManager } from './menu/index.js'
 import { getBaileys, getBaileysVersion } from './lib/baileys.js'
-import { ensureDir } from './utils/fs.js'
+import { ensureDir, cleanupTempFiles } from './utils/fs.js'
 import { setLanguage, t } from './i18n/index.js'
-import path from 'node:path'
 
 const log = createLogger('NÚCLEO')
 
-/** Estado compartilhado do ciclo de vida (mutável durante o boot). */
 const runtime = {
+  lifecycle: null,
+  errorHandler: null,
   config: null,
   db: null,
   cache: null,
   stats: null,
   pipeline: null,
   connection: null,
-  dashboard: null,
+  plugins: null,
   menu: null,
+  dashboard: null,
+  unbridgeEvents: null,
   stopping: false,
 }
 
-/**
- * Inicia o Viewer. Resolve apenas quando o sistema está operacional
- * (o processo permanece vivo pelo socket e pelo painel).
- * @returns {Promise<void>}
- */
 export async function bootstrap() {
   announce(`${APP_NAME} v${APP_VERSION} — ${t('app.starting')}`)
 
-  registerSafetyNets()
+  runtime.errorHandler = new ErrorHandler({
+    onFatal: (reason) => void shutdown(reason),
+  })
+  registerSafetyNets(runtime.errorHandler)
+
   bus.safeOn('viewer:internal-error', ({ event, error }) => {
-    log.error(`erro interno em handler de "${event}": ${error?.message}`)
+    runtime.errorHandler?.handle(error, `eventbus:${event}`)
   })
 
   // ── Verificando dependências ────────────────────────────────────────────
   announce(t('app.checkingDependencies'), 'pending')
-  getBaileys() // lança erro claro se a biblioteca estiver ausente/quebrada
+  getBaileys()
   announce(`${t('app.checkingDependencies')} (Baileys ${getBaileysVersion()})`)
 
-  // ── Carregando módulos ──────────────────────────────────────────────────
+  // ── Carregando configuração e infraestrutura ────────────────────────────
   announce(t('app.loadingModules'), 'pending')
   runtime.config = await loadConfig()
   const config = runtime.config
   setLanguage(config.get('viewer.language'))
   configureLogger(config.get('logs'))
+  configureNotifications(config.get('notifications'))
 
   for (const dirKey of ['connection.sessionDir', 'media.tempDir', 'logs.dir', 'database.file']) {
     const value = config.get(dirKey)
@@ -78,76 +83,137 @@ export async function bootstrap() {
     await ensureDir(target)
   }
 
+  // Remove arquivos temporários órfãos de execuções interrompidas
+  const cleanedTemp = await cleanupTempFiles(config.resolvePath(config.get('media.tempDir')), 0)
+  if (cleanedTemp > 0) log.info(`${cleanedTemp} arquivo(s) temporário(s) órfão(s) removido(s)`)
+
   runtime.db = new Database({
     file: config.resolvePath(config.get('database.file')),
     saveIntervalMs: config.get('database.saveIntervalMs'),
   })
-  await runtime.db.load()
-  runtime.db.start()
-
-  runtime.stats = new Stats({ db: runtime.db, persist: config.get('stats.persist') })
-
   runtime.cache = new MessageCache({
     maxEntries: config.get('cache.maxEntries'),
     ttlMs: config.get('cache.ttlMinutes') * 60 * 1000,
     sweepIntervalMs: config.get('cache.sweepIntervalSeconds') * 1000,
   })
-
-  announce(t('app.loadingModules'))
-
-  // ── Preparando conexão ──────────────────────────────────────────────────
-  announce(t('app.preparingConnection'), 'pending')
   runtime.connection = new Connection({ config })
+  runtime.stats = new Stats({ db: runtime.db, persist: false })
 
-  runtime.pipeline = new RecoveryPipeline({
-    cache: runtime.cache,
-    stats: runtime.stats,
-    config,
-    getSocket: () => runtime.connection.getSocket(),
-    getSelfJid: () => runtime.connection.getSelfJid(),
+  const lifecycle = new LifecycleManager({ stopTimeoutMs: 6000 })
+  runtime.lifecycle = lifecycle
+
+  lifecycle.register('database', {
+    critical: true,
+    init: async () => {
+      await runtime.db.load()
+      runtime.stats = new Stats({ db: runtime.db, persist: config.get('stats.persist') })
+    },
+    start: () => runtime.db.start(),
+    stop: () => runtime.db.close(),
   })
 
-  registerEventBridge({
-    pipeline: runtime.pipeline,
-    cache: runtime.cache,
-    stats: runtime.stats,
-    config,
+  lifecycle.register('cache', {
+    critical: true,
+    stop: () => runtime.cache.close(),
   })
-  announce(t('app.preparingConnection'))
 
-  // ── Carregando plugins ──────────────────────────────────────────────────
-  announce(t('app.loadingPlugins'), 'pending')
-  const plugins = new PluginLoader({ config })
-  await plugins.loadAll()
-  announce(t('app.loadingPlugins'))
-
-  // Menu interativo: preparado, inativo nesta versão.
-  runtime.menu = new MenuManager({ config, stats: runtime.stats })
-
-  // ── Conectando ──────────────────────────────────────────────────────────
-  // O número do pareamento é resolvido ANTES do socket existir (sem disputa
-  // entre prompt e ciclo de vida da conexão); o código é pedido no momento
-  // certo e repetido automaticamente nas reconexões.
-  await runtime.connection.preparePairing()
-  await runtime.connection.start()
-
-  // Dashboard assume a tela após o fluxo de pareamento/sessão.
-  runtime.dashboard = new Dashboard({
-    config,
-    connection: runtime.connection,
-    stats: runtime.stats,
-    cache: runtime.cache,
+  lifecycle.register('pipeline', {
+    critical: true,
+    init: () => {
+      runtime.pipeline = new RecoveryPipeline({
+        cache: runtime.cache,
+        stats: runtime.stats,
+        config,
+        getSocket: () => runtime.connection.getSocket(),
+        getSelfJid: () => runtime.connection.getSelfJid(),
+      })
+      runtime.unbridgeEvents = registerEventBridge({
+        pipeline: runtime.pipeline,
+        cache: runtime.cache,
+        stats: runtime.stats,
+        config,
+      })
+    },
+    stop: () => {
+      runtime.unbridgeEvents?.()
+      runtime.pipeline?.close()
+    },
   })
-  runtime.dashboard.start()
+
+  lifecycle.register('menu', {
+    critical: false,
+    init: () => {
+      runtime.menu = new MenuManager({
+        config,
+        stats: runtime.stats,
+        connection: runtime.connection,
+        cache: runtime.cache,
+        db: runtime.db,
+        pipeline: runtime.pipeline,
+        lifecycle,
+      })
+    },
+    start: async () => {
+      if (config.get('menu.enabled') !== false) {
+        await runtime.menu?.start()
+      }
+    },
+    stop: async () => runtime.menu?.stop(),
+  })
+
+  lifecycle.register('plugins', {
+    critical: false,
+    init: async () => {
+      runtime.plugins = new PluginLoader({
+        config,
+        stats: runtime.stats,
+        menu: runtime.menu,
+      })
+      if (runtime.menu) runtime.menu.plugins = runtime.plugins
+      announce(t('app.loadingPlugins'), 'pending')
+      await runtime.plugins.loadAll()
+      announce(t('app.loadingPlugins'))
+    },
+    stop: async () => runtime.plugins?.stopAll(),
+  })
+
+  lifecycle.register('connection', {
+    critical: true,
+    init: async () => {
+      announce(t('app.preparingConnection'), 'pending')
+      await runtime.connection.preparePairing()
+      announce(t('app.preparingConnection'))
+    },
+    start: async () => runtime.connection.start(),
+    stop: async () => runtime.connection.close(),
+  })
+
+  lifecycle.register('dashboard', {
+    critical: false,
+    start: () => {
+      runtime.dashboard = new Dashboard({
+        config,
+        connection: runtime.connection,
+        stats: runtime.stats,
+        cache: runtime.cache,
+        lifecycle,
+        db: runtime.db,
+        plugins: runtime.plugins,
+        pipeline: runtime.pipeline,
+      })
+      runtime.dashboard.start()
+    },
+    stop: () => runtime.dashboard?.stop(),
+  })
+
+  await lifecycle.initAll()
+  announce(t('app.loadingModules'))
+  await lifecycle.startAll()
 
   bus.emit(EVENTS.STARTED, { startedAt: runtime.stats.startedAt, root: ROOT_DIR })
   log.info('sistema operacional')
 }
 
-/**
- * Encerramento gracioso (Ctrl+C, sinal do sistema, logout).
- * @param {string} reason Motivo registrado em log.
- */
 export async function shutdown(reason = 'sinal recebido') {
   if (runtime.stopping) return
   runtime.stopping = true
@@ -155,35 +221,30 @@ export async function shutdown(reason = 'sinal recebido') {
   log.info(`${t('app.shutdown')} (${reason})`)
 
   try {
-    runtime.dashboard?.stop()
-    await runtime.menu?.stop()
-    await runtime.connection?.close()
-    runtime.cache?.close()
-    runtime.db?.close()
+    await runtime.lifecycle?.stopAll()
+    if (runtime.config) {
+      await cleanupTempFiles(runtime.config.resolvePath(runtime.config.get('media.tempDir')), 0)
+    }
   } catch (error) {
     log.error(`erro durante encerramento: ${error.message}`)
   }
 
   bus.emit(EVENTS.STOPPED)
   closeLogger()
-  // Pequena espera para o socket encerrar a conexão de forma limpa.
   setTimeout(() => process.exit(0), 300).unref()
 }
 
-/** Proteções globais: nenhuma exceção derruba o Viewer. */
-function registerSafetyNets() {
+function registerSafetyNets(errorHandler) {
   process.on('uncaughtException', (error) => {
-    log.error(`exceção não capturada contida: ${error?.message}`)
+    errorHandler.handle(error, 'uncaughtException')
   })
   process.on('unhandledRejection', (reason) => {
-    log.error(
-      `rejeição não tratada contida: ${reason instanceof Error ? reason.message : String(reason)}`
-    )
+    const err = reason instanceof Error ? reason : new Error(String(reason))
+    errorHandler.handle(err, 'unhandledRejection')
   })
   process.on('SIGINT', () => void shutdown('SIGINT'))
   process.on('SIGTERM', () => void shutdown('SIGTERM'))
 
-  // Requisição de parada vinda de dentro (ex.: sessão expirada).
   bus.safeOn(EVENTS.STOPPING, ({ reason }) => {
     if (reason === 'logged-out') void shutdown('sessão encerrada')
   })

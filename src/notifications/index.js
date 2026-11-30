@@ -2,13 +2,11 @@
  * @file src/notifications/index.js
  * @module notifications
  *
- * Central de notificações internas (estrutura preparada).
+ * CENTRAL DE NOTIFICAÇÕES V2
  *
- * Qualquer módulo pode publicar uma notificação; consumidores atuais e
- * futuros (menu, painel, plugins) assinam o evento `notification:new`.
- *
- * Tipos previstos: nova versão disponível, erro crítico, banco corrompido,
- * espaço insuficiente, sessão expirada, atualização concluída.
+ * - Configurável por tipo de evento.
+ * - Rate limiting por tipo de evento (evita tempestade de notificações).
+ * - Histórico recente em memória para consultas via menu/diagnóstico.
  */
 
 import { bus } from '../core/EventBus.js'
@@ -17,7 +15,6 @@ import { createLogger } from '../logger/index.js'
 
 const log = createLogger('NOTIF')
 
-/** Tipos oficiais de notificação. */
 export const NotificationType = Object.freeze({
   NEW_VERSION: 'new-version',
   CRITICAL_ERROR: 'critical-error',
@@ -25,16 +22,59 @@ export const NotificationType = Object.freeze({
   LOW_DISK_SPACE: 'low-disk-space',
   SESSION_EXPIRED: 'session-expired',
   UPDATE_COMPLETED: 'update-completed',
+  RECOVERY_FAILED: 'recovery-failed',
+  RESOURCE_WARNING: 'resource-warning',
 })
 
+const prefs = {
+  enabled: true,
+  rateLimitMs: 10_000,
+  events: {},
+}
+
+const lastSentAt = new Map()
+const history = []
+const MAX_HISTORY = 50
+
+/** Atualiza preferências a partir da seção `notifications` da Config. */
+export function configureNotifications(notifConfig = {}) {
+  if (typeof notifConfig.enabled === 'boolean') prefs.enabled = notifConfig.enabled
+  if (Number.isFinite(notifConfig.rateLimitMs)) prefs.rateLimitMs = Math.max(0, notifConfig.rateLimitMs)
+  if (notifConfig.events && typeof notifConfig.events === 'object') {
+    prefs.events = { ...notifConfig.events }
+  }
+}
+
 /**
- * Publica uma notificação interna.
- *
- * @param {string} type Um dos {@link NotificationType}.
- * @param {string} message Mensagem curta e segura.
- * @param {object} [payload] Dados adicionais (sem informações sensíveis).
+ * Publica uma notificação respeitando preferências e rate limit.
+ * @returns {boolean} `true` se emitida, `false` se suprimida.
  */
 export function notify(type, message, payload = {}) {
+  if (!prefs.enabled) return false
+  if (prefs.events[type] === false) return false
+
+  const now = Date.now()
+  const bypassRateLimit = type === NotificationType.CRITICAL_ERROR
+  const last = lastSentAt.get(type) ?? 0
+  if (!bypassRateLimit && prefs.rateLimitMs > 0 && now - last < prefs.rateLimitMs) {
+    return false
+  }
+  lastSentAt.set(type, now)
+
+  const item = { type, message, payload, at: new Date(now).toISOString() }
+  history.push(item)
+  if (history.length > MAX_HISTORY) history.shift()
+
   log.info(`notificação [${type}]: ${message}`)
-  bus.emit(EVENTS.NOTIFICATION, { type, message, payload, at: new Date().toISOString() })
+  bus.emit(EVENTS.NOTIFICATION, item)
+  return true
+}
+
+export function getNotificationHistory(limit = 20) {
+  return history.slice(-limit)
+}
+
+export function resetNotificationState() {
+  lastSentAt.clear()
+  history.length = 0
 }
