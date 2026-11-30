@@ -58,24 +58,28 @@ reenviados como documento, sem perda do arquivo).
 git clone https://github.com/klua007/viwer.git viewer
 cd viewer
 
-# 2. Instalar dependências
-npm install
+# 2. Instalador automático (Linux / macOS / Termux)
+./install.sh
 
-# 3. (Opcional) diagnosticar o ambiente
-./doctor.sh
+# ou no Windows PowerShell:
+.\install.ps1
+
+# 3. (Opcional) ajustar perfil/tema/idioma
+./setup.sh --profile=low-resource --theme=void-purple --lang=pt-BR
 
 # 4. Executar
-npm start
+./start.sh
 ```
 
 ### Termux
 
 ```bash
-pkg update && pkg install nodejs git -y
+pkg update && pkg install nodejs-lts git -y
 git clone https://github.com/klua007/viwer.git viewer
 cd viewer
-npm install
-npm start
+./install.sh
+./setup.sh --profile=low-resource
+./start.sh
 ```
 
 > O arquivo `.npmrc` do projeto já desativa scripts de instalação de
@@ -156,60 +160,48 @@ Destaques:
 Arquitetura modular orientada a eventos, detalhes em
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
-## Sistema de atualização
+## Recursos do Viewer V2
 
-`./update.sh` verifica a internet, identifica o canal configurado, compara a
-versão instalada com a mais recente, **cria backup** de sessão, banco,
-configurações e dados, aplica apenas os arquivos alterados, instala
-dependências somente quando necessário, executa migrações, valida a
-instalação e remove backups antigos. Qualquer falha dispara **rollback
-automático** ao estado anterior. Canais Beta/Development estão preparados na
-arquitetura; apenas o canal **Stable** está ativo nesta versão.
+- **Connection Engine V2**: máquina de 10 estados, Pairing Code + QR Code, backoff exponencial com jitter, inspeção de integridade (sem apagar sessões silenciosamente) e detecção de suspensão/flap.
+- **Dashboard Terminal V3**: 6 temas (`VOID PURPLE`, `MATRIX GREEN`, `OCEAN BLUE`, `CRIMSON RED`, `MINIMAL WHITE`, `MONOCHROME`), fallback ASCII/sem cores e renderização diferencial com redução real de ~97,75% em bytes escritos no terminal (ver [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)).
+- **Menu V2 & Comandos**: `/menu`, `/status`, `/ping`, `/version`, `/help`, `/stats`, `/config`, `/health`, `/session`, `/plugins`, `/logs`, `/theme`, `/language`, `/backup`, `/about` (com bloqueio de terceiros no WhatsApp e confirmação explícita para ações destrutivas).
+- **Plugin Engine V2**: manifesto com permissões declaradas, dependências e isolamento de falhas, acompanhado de 5 plugins oficiais em `plugins/`.
 
-## Session Doctor (subprojeto)
+## Sistema de atualização (Update Engine V3)
 
-Ferramenta independente, em [`session-doctor/`](session-doctor/), para
-**recriar do zero a sessão do WhatsApp** quando o aparelho foi removido no
-celular e o Baileys continua tentando reabrir uma sessão que o servidor já
-invalidou (o clássico loop de `401 loggedOut` / conexão que nunca sai do
-`connecting`).
+`./update.sh [--dry-run] [--channel=stable|beta|dev] [--force]` verifica a internet e integridade do repositório `origin`, exibe changelog e arquivos alterados, **cria backup** protegendo sessão, banco, configurações e plugins, aplica atualização incremental não-destrutiva, executa migrações e testes pós-update com **rollback automático** em caso de falha.
 
-Não existe "reativar" sessão desconectada: o caminho é apagar as credenciais
-locais e parear de novo — e o erro mais comum é apagar a pasta errada. O
-Session Doctor varre o projeto, diz quais pastas têm cara de sessão e qual
-delas está com `registered=true`, e oferece QR no navegador.
+## Session Doctor PRO (subprojeto)
+
+Ferramenta independente, em [`session-doctor/`](session-doctor/), para diagnosticar e recriar sessões com segurança (sem apagar credenciais silenciosamente). Vinculada por padrão a `127.0.0.1` com autenticação por token, proteção CSRF, modo `--diagnose-only`, histórico operacional e exportação de relatórios sanitizados.
 
 ```bash
 cd session-doctor
 npm install
-npm start          # painel web em http://localhost:3000
+npm start          # painel web autenticado em http://127.0.0.1:3000
 ```
 
-| Comando                                 | Descrição                                              |
-| --------------------------------------- | ------------------------------------------------------ |
-| `npm start`                             | Painel web (QR, estado da sessão, diagnóstico, log)    |
-| `npm run doctor`                        | Varre pastas de sessão e aponta a correção de cada uma |
-| `npm run pair -- --phone 5519999999999` | Recria a sessão por código de pareamento               |
-| `npm run reset`                         | Move a sessão para a lixeira e deixa pronto pro QR     |
+| Comando                                           | Descrição                                                 |
+| ------------------------------------------------- | --------------------------------------------------------- |
+| `npm start`                                       | Painel web local com token + CSRF + SSE                   |
+| `npm run doctor`                                  | Varre pastas de sessão e permissões                       |
+| `npm run report -- --format json`                 | Exporta relatório sanitizado                              |
+| `npm run pair -- --phone 5519999999999 --confirm` | Recria a sessão por código de pareamento                  |
+| `npm run reset -- --confirm`                      | Move a sessão para a lixeira com confirmação explícita    |
 
-É um projeto separado do Viewer: usa `@boruto_vk7/baileys`, Express e arquivos
-`.mjs`, tem seu próprio `package.json`/`node_modules` e não é coberto pelo
-ESLint/Prettier da raiz. Detalhes em
-[`session-doctor/README.md`](session-doctor/README.md).
+## Documentação Complementar
 
-## Privacidade
-
-O Viewer **nunca** exibe ou registra: IP, localização, GPS, coordenadas,
-operadora, hostname, MAC, IMEI, número de série ou qualquer identificador do
-aparelho. Os logs contêm apenas eventos operacionais.
+- [`docs/MASTER_PROGRESS.md`](docs/MASTER_PROGRESS.md) — estado consolidado das 10 fases
+- [`docs/ROADMAP.md`](docs/ROADMAP.md) — visão técnica e próximos passos
+- [`docs/SECURITY.md`](docs/SECURITY.md) — garantias de privacidade e controles de acesso
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — medições reproduzíveis (`npm run bench`)
+- [`docs/CHANGELOG.md`](docs/CHANGELOG.md) — histórico de versões
 
 ## Solução de problemas
 
-- **`./doctor.sh`** cobre a maioria dos casos (Node, npm, git, biblioteca,
-  arquivos, permissões, disco, memória, configuração, banco, sessão,
-  atualizações).
+- **`./doctor.sh`** (`--diagnose-only`, `--fix`, `--json`, `--offline`) classifica verificações em `OK / WARNING / ERROR / CRITICAL`.
 - Não pareou? Confira o número (DDI+DDD) e repita o processo.
-- Sessão corrompida: apague `session/` e pareie novamente.
+- Sessão corrompida: use o **Session Doctor PRO** (`cd session-doctor && npm start`) para reset assistido e novo pareamento.
 
 ## Licença
 

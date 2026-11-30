@@ -1,46 +1,36 @@
-# Plugins do Viewer
+# Plugins do Viewer V2 (Plugin Engine V2)
 
-Coloque aqui arquivos `.js` para estender o Viewer sem alterar o núcleo.
-O carregamento é automático na inicialização; a falha de um plugin **não**
-interrompe o sistema (isolamento total).
+Coloque arquivos `.js` nesta pasta para estender o Viewer sem alterar o núcleo.
+Os 5 plugins numerados (`01-*.js` a `05-*.js`) acompanham o projeto como extensões úteis prontas para uso.
 
-## Formato de um plugin
+## Manifesto V2
 
 ```js
-// plugins/meu-plugin.js
 export default {
   name: 'meu-plugin',
-  version: '1.0.0',
+  version: '2.0.0',
+  apiVersion: 2,
+  description: 'Descrição curta',
+  permissions: ['events:read'], // apenas as capacidades realmente necessárias
+  dependencies: [],             // nomes de outros plugins obrigatórios
 
-  /**
-   * @param {object} ctx Contexto mínimo entregue pelo Viewer:
-   *   ctx.bus        — barramento de eventos internos
-   *   ctx.logger     — logger nomeado (info/warn/error/debug)
-   *   ctx.config     — leitura da configuração ({ get })
-   *   ctx.appVersion — versão do Viewer
-   */
   register(ctx) {
-    ctx.logger.info('plugin ativo')
-
-    ctx.bus.safeOn('viewer:recovery:complete', ({ mediaType, durationMs }) => {
-      ctx.logger.info(`recuperação de ${mediaType} em ${durationMs}ms`)
-    })
+    ctx.logger.info('plugin registrado')
+  },
+  init(ctx) {},
+  start() {},
+  stop() {},
+  healthCheck() {
+    return { status: 'ok' }
   },
 }
 ```
 
-## Eventos úteis
+## Permissões Disponíveis
 
-| Evento                     | Quando ocorre                     |
-| -------------------------- | --------------------------------- |
-| `viewer:viewonce:detected` | View Once detectada               |
-| `viewer:recovery:start`    | Recuperação iniciada              |
-| `viewer:recovery:complete` | Recuperação concluída             |
-| `viewer:recovery:skipped`  | Recuperação ignorada (com motivo) |
-| `viewer:recovery:error`    | Falha em alguma etapa             |
-| `connection:state`         | Mudança de estado da conexão      |
-| `wa:message`               | Qualquer mensagem processada      |
-| `stats:updated`            | Estatísticas atualizadas          |
-| `notification:new`         | Notificação interna               |
-
-A lista completa está em `src/constants.js` (`EVENTS`).
+- `events:read` — entrega `ctx.bus` (`safeOn`, `safeOnce`, `safeOff`)
+- `config:read` — entrega `ctx.config.get(key)`
+- `stats:read` — entrega `ctx.stats.snapshot()`
+- `menu:register` — entrega `ctx.registerCommand(name, meta)`
+- `theme:register` — entrega `ctx.registerTheme(name, themeDef)`
+- `notifications:emit` — entrega `ctx.notify(title, message, level)`

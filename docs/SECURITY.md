@@ -1,34 +1,19 @@
-# Política e Auditoria de Segurança — Viewer V2
+# Política e Garantias de Segurança — Viewer V2
 
-## Princípios de Segurança e Privacidade
+## Garantias Estruturais
 
-1. **Privacidade by Design**
-   - O Viewer nunca coleta, exibe ou registra IP, localização, GPS, MAC, IMEI, número de série, identificadores de hardware ou conteúdo privado de conversas.
-   - Logs passam por sanitização automática (redação de tokens, chaves de sessão, códigos de pareamento e números completos de telefone).
-   - O Viewer respeita as restrições do protocolo: mídias expiradas ou apagadas não são recuperadas por contorno de protocolo; a recuperação ocorre apenas mediante ação autorizada do número conectado (ou canais públicos quando habilitado).
-
-2. **Proteção de Credenciais e Arquivos**
-   - Diretórios sensíveis (`session/`, `backups/`, `data/`, `logs/`) recebem permissões restritas quando suportado pelo sistema (`0700`/`0600`).
-   - `.npmrc` mantém `ignore-scripts=true` para mitigar ataques de cadeia de suprimentos na instalação de dependências.
-
-3. **Validação de Entradas e Prevenção de Path Traversal**
-   - Nomes de arquivos recebidos de mensagens externas (`fileName`) são estritamente sanitizados (remoção de `/`, `\`, `..`, caracteres de controle e truncamento seguro).
-   - Mimetypes são validados contra caracteres inválidos antes de uso em downloads e envios.
-   - Comandos administrativos no menu exigem autoria autorizada (`fromMe` ou lista explícita de administradores) e confirmação explícita para ações destrutivas.
-
-4. **Segurança do Painel Local (Session Doctor PRO)**
-   - Escuta em `127.0.0.1` (localhost) por padrão.
-   - Exige token de autenticação em rotas administrativas e proteção contra CSRF (`Origin`/`Referer` + token).
-   - Relatórios exportados passam por sanitização de credenciais e chaves privadas.
-
-5. **Segurança de Plugins**
-   - Nenhum plugin remoto é baixado ou executado automaticamente.
-   - Plugins declaram permissões no manifesto (`stats:read`, `logs:read`, `health:read`, `theme:register`, `notifications:read`, `events:subscribe`).
-   - Plugins não confiáveis não recebem acesso direto ao socket WhatsApp, credenciais de sessão (`session/`) ou sistema de arquivos arbitrário.
-
-6. **Patches Reprodutíveis do Adaptador Baileys**
-   - O adaptador centralizado `src/lib/baileys.js` aplica patches idempotentes em `@lucasmod/boruto-vk7-baileys` em tempo de inicialização via `src/lib/baileys-patches.js` (código versionado e auditado em `test/baileys-patches.test.js`), garantindo reprodutibilidade após `npm ci`.
-
-## Relato de Vulnerabilidades
-
-Caso encontre uma falha de segurança, registre no repositório oficial sem expor credenciais ou dados de usuários.
+1. **Privacidade WhatsApp**:
+   - Mídias View Once só são recuperadas para o chat privado do próprio número conectado (`selfJid`) mediante gatilho autorizado (`reply`, `reaction` do próprio número ou canal configurado).
+   - Nenhuma funcionalidade contorna proteções de mídias expiradas, apagadas ou revogadas.
+2. **Proteção de Credenciais & Logs**:
+   - Sessões (`session/creds.json`), bancos (`data/`) e `viewer.config.json` são ignorados no Git e recebem permissões restritas (`0700`/`0600`) quando suportado pelo SO.
+   - `Logger V2` (`sanitizeLogText`) e `Session Doctor PRO` (`maskIdentifier`, `sanitizeLogMessage`) mascaram automaticamente tokens, códigos de pareamento, chaves criptográficas e números completos.
+   - Sessões inválidas ou corrompidas **nunca** são apagadas silenciosamente.
+3. **Controle de Acesso (Menu & Session Doctor PRO)**:
+   - Comandos via WhatsApp exigem `fromMe === true` (ou presença explícita em `menu.adminJids`); terceiros são bloqueados.
+   - Ações destrutivas exigem token de confirmação explícito.
+   - Session Doctor PRO vincula-se exclusivamente a `127.0.0.1` por padrão, exige token criptográfico (`X-Doctor-Token`) e valida `Origin`/`Referer` + `X-CSRF-Token`.
+4. **Integridade de Mídia & Plugins**:
+   - `sender.js` sanitiza `fileName` contra path traversal e valida `mimetype`.
+   - `PluginLoader V2` isola falhas, bloqueia travessia de diretório, restringe capacidades às permissões declaradas no manifesto e não realiza instalação remota automática.
+   - `UpdateService V3` valida o repositório `origin` esperado, cria backup protegendo dados do usuário e nunca usa `git push --force`.
