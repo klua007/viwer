@@ -2,36 +2,49 @@
  * @file src/terminal/Dashboard.js
  * @module terminal/dashboard
  *
- * Painel profissional do Viewer.
+ * DASHBOARD TERMINAL V3
  *
- * - Usa o buffer alternativo de tela (como htop): nada vaza para o
- *   scrollback e o terminal é devolvido intacto no encerramento.
- * - Layout adaptativo: mede as linhas do terminal e reorganiza o quadro
- *   (logo compacto, menos logs, caixas opcionais) para caber sem rolagem —
- *   rolagem durante o redesenho é o que causa "tela quebrada".
- * - Cada linha é limpa antes da reescrita (sem resíduos de quadros maiores).
- * - Exibe: logo, versão, canal, Node/Baileys/WhatsApp, plataforma, status da
- *   conexão, tempo de atividade, CPU/RAM, contadores e logs recentes.
- * - Em saída não interativa (pipe/CI) o painel é desativado e os logs
- *   fluem normalmente pelo console.
- *
- * Privacidade: nenhum identificador de aparelho/localização é exibido.
+ * - Identidade visual minimalista, tecnológica e profissional (Void Purple padrão).
+ * - 6 temas nativos + fallback para terminais sem cor ou sem Unicode.
+ * - Atualização diferencial por linha (sem cintilação / baixo consumo de CPU no Termux).
+ * - Layout responsivo adaptado a largura e altura do terminal.
+ * - Exibe: versão, canal, Node/Baileys/WhatsApp, conexão, uptime, CPU, RAM, disco,
+ *   tarefas processadas, sucessos, erros, fila, taxa de sucesso, reconexões, latência,
+ *   estado dos módulos/banco/plugins e logs recentes.
  */
 
 import os from 'node:os'
 import { bus } from '../core/EventBus.js'
-import { EVENTS, APP_NAME, APP_VERSION, NODE_VERSION, RELEASE_CHANNELS } from '../constants.js'
+import {
+  EVENTS,
+  APP_NAME,
+  APP_VERSION,
+  NODE_VERSION,
+  RELEASE_CHANNELS,
+  ROOT_DIR,
+} from '../constants.js'
 import { getBaileysVersion } from '../lib/baileys.js'
-import { box, center, progressBar, formatBytes, truncate, ansi } from '../utils/text.js'
+import {
+  box,
+  center,
+  progressBar,
+  formatBytes,
+  truncate,
+  ansi,
+  supportsUnicode,
+} from '../utils/text.js'
 import { formatUptime, formatClock } from '../utils/time.js'
 import { sampleProcessCpu, processMemory, platformLabel } from '../utils/system.js'
+import { diskSpace } from '../utils/fs.js'
 import { getTheme } from './theme.js'
 import { LOGO } from './logo.js'
 import { setConsoleSink, getRecentEntries } from '../logger/index.js'
 import { t } from '../i18n/index.js'
 
-const WIDTH = 62
+const DEFAULT_WIDTH = 66
 const MIN_LOG_LINES = 3
+const SPINNER_UNICODE = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
+const SPINNER_ASCII = ['|', '/', '-', '\\']
 
 export class Dashboard {
   /**
@@ -40,215 +53,291 @@ export class Dashboard {
    * @param {import('../connection/Connection.js').Connection} deps.connection Conexão.
    * @param {import('../stats/Stats.js').Stats} deps.stats Estatísticas.
    * @param {import('../cache/MessageCache.js').MessageCache} deps.cache Cache.
+   * @param {import('../core/Lifecycle.js').LifecycleManager} [deps.lifecycle] Ciclo de vida.
+   * @param {import('../database/Database.js').Database} [deps.db] Banco de dados.
+   * @param {import('../plugins/PluginLoader.js').PluginLoader} [deps.plugins] Plugins.
+   * @param {import('../viewer/pipeline.js').RecoveryPipeline} [deps.pipeline] Pipeline.
    */
-  constructor({ config, connection, stats, cache }) {
+  constructor({ config, connection, stats, cache, lifecycle = null, db = null, plugins = null, pipeline = null }) {
     this.config = config
     this.connection = connection
     this.stats = stats
     this.cache = cache
+    this.lifecycle = lifecycle
+    this.db = db
+    this.plugins = plugins
+    this.pipeline = pipeline
     this.theme = getTheme(config.get('viewer.theme'))
     this.timer = null
+    this.diskTimer = null
     this.running = false
-    this.prevLines = 0
+    this.prevFrameLines = []
     this.resizeHandler = null
-    /** Código de pareamento em exibição (some ao conectar). @type {string|null} */
     this.pairingCode = null
-    /** Número vinculado ao código (para conferência). @type {string|null} */
     this.pairingPhone = null
-    /** @type {{level:string, line:string}[]} */
     this.logBuffer = []
     this.maxLogLines = config.get('dashboard.logLines') || 8
+    this.diskInfo = null
+    this.tick = 0
+    this.handlers = []
   }
 
-  /** @returns {boolean} `true` se o painel pode assumir a tela. */
   #canRender() {
     return Boolean(this.config.get('dashboard.enabled')) && Boolean(process.stdout.isTTY)
   }
 
-  /** Inicia o painel (ou modo passivo quando a saída não é um terminal). */
-  start() {
-    bus.safeOn(EVENTS.LOG_ENTRY, (entry) => {
-      // Com o painel ativo, os logs entram na área de registros do quadro
-      // (o sink de console do logger fica desativado). Sem painel, o próprio
-      // logger imprime — nada é escrito aqui para evitar duplicidade.
-      if (!this.running) return
-      this.pushLog(entry)
-    })
+  setTheme(name) {
+    this.theme = getTheme(name)
+    this.prevFrameLines = []
+    if (this.running) this.render()
+  }
 
-    // O código de pareamento vive no painel enquanto não há confirmação.
-    bus.safeOn(EVENTS.CONNECTION_PAIRING, ({ code, phone }) => {
-      this.pairingCode = code
-      if (phone) this.pairingPhone = phone
-      if (this.running) this.render()
-    })
-    bus.safeOn(EVENTS.CONNECTION_STATE, ({ state }) => {
-      if (state === 'open') {
-        this.pairingCode = null
-        this.pairingPhone = null
-      }
-      if (this.running) this.render()
-    })
+  start() {
+    this.handlers.push([
+      EVENTS.LOG_ENTRY,
+      bus.safeOn(EVENTS.LOG_ENTRY, (entry) => {
+        if (!this.running) return
+        this.pushLog(entry)
+      }),
+    ])
+
+    this.handlers.push([
+      EVENTS.CONNECTION_PAIRING,
+      bus.safeOn(EVENTS.CONNECTION_PAIRING, ({ code, phone }) => {
+        this.pairingCode = code
+        if (phone) this.pairingPhone = phone
+        if (this.running) this.render()
+      }),
+    ])
+
+    this.handlers.push([
+      EVENTS.CONNECTION_STATE,
+      bus.safeOn(EVENTS.CONNECTION_STATE, ({ state }) => {
+        if (state === 'open') {
+          this.pairingCode = null
+          this.pairingPhone = null
+        }
+        if (this.running) this.render()
+      }),
+    ])
+
+    this.handlers.push([
+      EVENTS.THEME_CHANGED,
+      bus.safeOn(EVENTS.THEME_CHANGED, ({ theme }) => {
+        this.setTheme(theme)
+      }),
+    ])
 
     if (!this.#canRender()) return
 
-    // Captura os logs emitidos antes do painel assumir a tela.
     for (const entry of getRecentEntries(this.maxLogLines)) this.pushLog(entry)
 
     this.running = true
+    this.prevFrameLines = []
     setConsoleSink(false)
-    // Buffer alternativo: o painel não polui o scrollback do usuário.
     process.stdout.write(ansi.altScreenOn + ansi.clearScreen + ansi.hideCursor)
+
     this.resizeHandler = () => {
+      this.prevFrameLines = []
       if (this.running) this.render()
     }
     process.stdout.on('resize', this.resizeHandler)
+
+    this.#refreshDisk()
+    this.diskTimer = setInterval(() => this.#refreshDisk(), 15000)
+    this.diskTimer.unref()
+
     this.render()
-    this.timer = setInterval(() => this.render(), this.config.get('dashboard.refreshMs'))
+    this.timer = setInterval(() => {
+      this.tick += 1
+      this.render()
+    }, this.config.get('dashboard.refreshMs') || 2000)
     this.timer.unref()
   }
 
-  /**
-   * Adiciona uma entrada à área de registros (com limite).
-   * @param {{level: string, line: string}} entry Entrada de log.
-   */
+  #refreshDisk() {
+    void diskSpace(ROOT_DIR)
+      .then((res) => {
+        this.diskInfo = res
+      })
+      .catch(() => {})
+  }
+
   pushLog(entry) {
     this.logBuffer.push(entry)
     if (this.logBuffer.length > this.maxLogLines) this.logBuffer.shift()
   }
 
-  /** Encerra o painel devolvendo o terminal ao usuário. */
   stop() {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
+    if (this.diskTimer) clearInterval(this.diskTimer)
+    this.diskTimer = null
     if (this.resizeHandler) process.stdout.off('resize', this.resizeHandler)
     this.resizeHandler = null
+    for (const [ev, fn] of this.handlers) bus.safeOff(ev, fn)
+    this.handlers = []
     if (this.running) {
       process.stdout.write(ansi.showCursor + ansi.altScreenOff)
       this.running = false
+      this.prevFrameLines = []
       setConsoleSink(true)
     }
   }
 
-  /** Rótulo de status da conexão com indicador colorido. */
   #statusLabel() {
-    const { state } = this.connection.getStatus()
+    const status = this.connection.getStatus()
+    const state = status.state
+    const machine = status.machineState
     const th = this.theme
+    const unicode = supportsUnicode()
+    const spinnerFrames = unicode ? SPINNER_UNICODE : SPINNER_ASCII
+    const spin = spinnerFrames[this.tick % spinnerFrames.length]
+    const dotOk = unicode ? '●' : '*'
+    const dotWarn = unicode ? spin : '*'
+    const dotErr = unicode ? '○' : '!'
+
     switch (state) {
       case 'open':
-        return th.ok(`● ${t('status.open')}`)
+        return th.ok(`${dotOk} ${t('status.open')} (${machine ?? 'CONNECTED'})`)
       case 'pairing':
-        return th.warn(`◌ ${t('status.waitingPairing')}`)
+        return th.warn(`${dotWarn} ${t('status.waitingPairing')} (${machine ?? 'PAIRING'})`)
       case 'connecting':
-        return th.warn(`◌ ${t('status.connecting')}`)
+        return th.warn(`${dotWarn} ${t('status.connecting')} (${machine ?? 'CONNECTING'})`)
       default:
-        return th.error(`○ ${t('status.close')}`)
+        return th.error(`${dotErr} ${t('status.close')} (${machine ?? 'DISCONNECTED'})`)
     }
   }
 
-  /**
-   * Linha rotulada padronizada das caixas.
-   * @param {string} label Rótulo.
-   * @param {string} value Valor já formatado/colorido.
-   * @returns {string}
-   */
   #row(label, value) {
-    return `${this.theme.label(label.padEnd(19))} ${value}`
+    return `${this.theme.label(label.padEnd(20))} ${value}`
   }
 
-  /**
-   * Monta o quadro adaptado à altura disponível.
-   * Ordem de redução para telas pequenas: menos logs → sem logo → sem caixa
-   * de recursos → sem caixa de sistema. O quadro NUNCA excede a tela
-   * (rolagem durante o redesenho corrompe a imagem).
-   *
-   * @param {number} rows Linhas visíveis do terminal.
-   * @returns {string[]} Linhas do quadro.
-   */
-  #buildFrame(rows) {
+  /** Monta o quadro adaptado à largura e altura do terminal. */
+  buildFrame(rows = 44, columns = 80) {
     const th = this.theme
+    const width = Math.max(48, Math.min(DEFAULT_WIDTH, columns - 2))
+    const ascii = !supportsUnicode()
+    const boxOpts = { titlePaint: th.title, borderPaint: th.frame, ascii }
+
     const snap = this.stats.snapshot()
+    const connStatus = this.connection.getStatus()
     const uptimeMs = Date.now() - snap.startedAt.getTime()
     const channel = RELEASE_CHANNELS[this.config.get('update.channel')]?.label ?? 'Stable'
 
     const headerFull = [
       ...LOGO.map((row) => '  ' + th.brand(row)),
-      center(th.title(`${APP_NAME} — ${t('app.tagline')}`), WIDTH),
-      center(th.muted(`v${APP_VERSION} • ${t('dashboard.channel')}: ${channel}`), WIDTH),
+      center(th.title(`${APP_NAME} V2 — ${t('app.tagline')}`), width),
+      center(th.muted(`v${APP_VERSION} • ${t('dashboard.channel')}: ${channel} • ${th.displayName}`), width),
       '',
     ]
     const headerCompact = [
-      center(th.title(`${APP_NAME} — ${t('app.tagline')}`), WIDTH),
-      center(th.muted(`v${APP_VERSION} • ${t('dashboard.channel')}: ${channel}`), WIDTH),
+      center(th.title(`${APP_NAME} V2 — ${t('app.tagline')}`), width),
+      center(th.muted(`v${APP_VERSION} • ${t('dashboard.channel')}: ${channel} • ${th.displayName}`), width),
       '',
     ]
+
+    const latencyText =
+      connStatus.lastLatencyMs != null
+        ? `${connStatus.lastLatencyMs}ms`
+        : snap.avgRecoveryMs > 0
+          ? `${snap.avgRecoveryMs}ms`
+          : '—'
 
     const connectionLines = [
       this.#row(t('dashboard.status'), this.#statusLabel()),
       this.#row(t('dashboard.uptime'), th.value(formatUptime(uptimeMs))),
       this.#row(t('dashboard.startedAt'), th.value(formatClock(snap.startedAt))),
+      this.#row(
+        'Reconexões/Latência',
+        th.value(`${connStatus.totalReconnects ?? 0} • ${latencyText}`)
+      ),
     ]
-    // Código de pareamento em destaque enquanto aguarda confirmação;
-    // desaparece automaticamente quando a conexão abre.
+
     if (this.pairingCode) {
       if (this.pairingPhone) {
         connectionLines.push(this.#row(t('dashboard.pairingPhone'), th.value(this.pairingPhone)))
       }
       connectionLines.push(this.#row(t('dashboard.pairingCode'), th.title(this.pairingCode)))
       connectionLines.push(
-        this.#row(t('dashboard.pairingWhere'), th.warn('Aparelhos conectados → nº de telefone'))
+        this.#row(t('dashboard.pairingWhere'), th.warn('Aparelhos conectados -> nº de telefone'))
       )
     }
-    const connBox = box(t('dashboard.connection'), connectionLines, WIDTH)
+    const connBox = box(t('dashboard.connection'), connectionLines, width, boxOpts)
 
     const waVersion = this.connection.waVersion
       ? th.value(this.connection.waVersion)
-      : th.muted('indisponível (offline)')
+      : th.muted('indisponível')
+
+    const modCount = this.lifecycle ? Object.keys(this.lifecycle.getStatuses()).length : 0
+    const dbStatus = this.db ? (this.db.dirty ? 'pendente' : 'sincronizado') : 'ativo'
+    const pluginSummary = this.plugins?.getSummary
+      ? this.plugins.getSummary()
+      : { active: this.plugins?.loaded?.length ?? 0, failed: 0 }
+
     const sysBox = box(
       t('dashboard.system'),
       [
-        this.#row(t('dashboard.node'), th.value(`v${NODE_VERSION}`)),
-        this.#row(t('dashboard.baileys'), th.value(getBaileysVersion())),
-        this.#row(t('dashboard.whatsapp'), waVersion),
-        this.#row(t('dashboard.platform'), th.value(platformLabel())),
+        this.#row(t('dashboard.node'), th.value(`v${NODE_VERSION} | Baileys ${getBaileysVersion()}`)),
+        this.#row(t('dashboard.whatsapp'), th.value(`${waVersion} (${platformLabel()})`)),
+        this.#row(
+          'Módulos / DB / Plug',
+          th.value(
+            `${modCount || 'core'} • ${dbStatus} • ${pluginSummary.active} ok` +
+              (pluginSummary.failed ? `/${pluginSummary.failed} err` : '')
+          )
+        ),
       ],
-      WIDTH
+      width,
+      boxOpts
     )
 
     const cpu = sampleProcessCpu()
     const ram = processMemory()
     const ramRatio = Math.min(1, ram / os.totalmem())
+    const diskText = this.diskInfo
+      ? `${formatBytes(this.diskInfo.free)} livres`
+      : 'calculando...'
     const resBox = box(
       t('dashboard.resources'),
       [
         this.#row(
           t('dashboard.cpu'),
-          `${th.bar.filled(progressBar(cpu / 100, 18))} ${th.value(cpu.toFixed(1).padStart(5))}%`
+          `${th.bar.filled(progressBar(cpu / 100, 16, { ascii }))} ${th.value(cpu.toFixed(1).padStart(5))}%`
         ),
         this.#row(
           t('dashboard.ram'),
-          `${th.bar.filled(progressBar(ramRatio, 18))} ${th.value(formatBytes(ram).padStart(5))}`
+          `${th.bar.filled(progressBar(ramRatio, 16, { ascii }))} ${th.value(formatBytes(ram).padStart(7))}`
         ),
+        this.#row('Disco', th.value(diskText)),
       ],
-      WIDTH
+      width,
+      boxOpts
     )
+
+    const qMetrics = this.pipeline?.queue?.getMetrics?.() ?? { pending: 0, active: 0 }
+    const totalOps = snap.session.mediaRecovered + snap.session.errors
+    const successRate =
+      totalOps > 0 ? Math.round((snap.session.mediaRecovered / totalOps) * 100) : 100
 
     const actBox = box(
       t('dashboard.activity'),
       [
-        this.#row(t('dashboard.messages'), th.value(String(snap.session.messagesProcessed))),
-        this.#row(t('dashboard.recovered'), th.ok(String(snap.session.mediaRecovered))),
+        this.#row('Tarefas / Fila', th.value(`${snap.session.messagesProcessed} • fila ${qMetrics.pending}+${qMetrics.active}`)),
         this.#row(
-          t('dashboard.errors'),
-          snap.session.errors ? th.error(String(snap.session.errors)) : th.value('0')
+          'Sucesso / Erros',
+          `${th.ok(String(snap.session.mediaRecovered))} ok • ${
+            snap.session.errors ? th.error(String(snap.session.errors)) : th.value('0')
+          } err (${successRate}%)`
         ),
         this.#row(t('dashboard.cache'), th.value(`${this.cache.size} view once`)),
       ],
-      WIDTH
+      width,
+      boxOpts
     )
 
-    const footer = center(th.muted('Ctrl+C para encerrar'), WIDTH)
+    const footer = center(th.muted('Ctrl+C para encerrar • Tema: ' + th.displayName), width)
 
-    // Cascatas de adaptação (da mais completa à mais enxuta).
     const variants = [
       { logo: true, logs: this.maxLogLines, sys: true, res: true },
       { logo: true, logs: 4, sys: true, res: true },
@@ -262,10 +351,10 @@ export class Dashboard {
       const logEntries = this.logBuffer.slice(-logCount)
       const logLines = logEntries.map((entry) => {
         const paint = th.log[entry.level] ?? th.log.info
-        return paint(truncate(entry.line, WIDTH - 6))
+        return paint(truncate(entry.line, width - 6))
       })
       while (logLines.length < logCount) logLines.push(th.muted('—'))
-      const logBox = box(t('dashboard.logs'), logLines, WIDTH)
+      const logBox = box(t('dashboard.logs'), logLines, width, boxOpts)
 
       const lines = [
         ...(variant.logo ? headerFull : headerCompact),
@@ -279,36 +368,33 @@ export class Dashboard {
       if (lines.length <= rows - 1) return lines
     }
 
-    // Último recurso (terminal minúsculo): corta para caber.
     const fallback = [...headerCompact, ...connBox, ...actBox, footer]
     return fallback.slice(0, Math.max(1, rows - 1))
   }
 
-  /** Constrói e escreve um quadro completo. */
+  /** Constrói e escreve apenas as linhas alteradas (renderização diferencial). */
   render() {
     if (!this.running) return
     const rows = process.stdout.rows || 44
-    const lines = this.#buildFrame(rows)
-    this.#write(lines)
+    const columns = process.stdout.columns || 80
+    const lines = this.buildFrame(rows, columns)
+    this.#writeDiff(lines)
   }
 
-  /**
-   * Escreve o quadro sobrescrevendo o anterior.
-   * Cada linha é limpa antes da escrita; sobras de quadros maiores são
-   * apagadas ao final.
-   * @param {string[]} lines Linhas do quadro.
-   */
-  #write(lines) {
-    let frame = ansi.home + lines.map((line) => ansi.clearLine + line).join('\n')
-    if (lines.length < this.prevLines) {
-      frame +=
-        '\n' +
-        Array(this.prevLines - lines.length)
-          .fill(ansi.clearLine)
-          .join('\n')
-      frame += ansi.up(this.prevLines - lines.length)
+  #writeDiff(lines) {
+    const parts = []
+    const maxLen = Math.max(lines.length, this.prevFrameLines.length)
+
+    for (let i = 0; i < maxLen; i += 1) {
+      const nextLine = lines[i] ?? ''
+      if (this.prevFrameLines[i] !== nextLine) {
+        parts.push(`${ansi.moveTo(i + 1, 1)}${ansi.clearLine}${nextLine}`)
+      }
     }
-    process.stdout.write(frame)
-    this.prevLines = lines.length
+
+    if (parts.length > 0) {
+      process.stdout.write(parts.join(''))
+    }
+    this.prevFrameLines = lines
   }
 }

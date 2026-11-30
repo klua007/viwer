@@ -91,3 +91,51 @@ test('código de pareamento aparece no painel e some ao conectar', () => {
     process.stdout.write = originalWrite
   }
 })
+
+test('Dashboard V3 suporta todos os 6 temas e renderização diferencial sem flicker', async () => {
+  const { listThemes, getTheme, normalizeThemeName } = await import('../src/terminal/theme.js')
+  const themes = listThemes()
+  assert.equal(themes.length, 6)
+  for (const name of ['VOID PURPLE', 'MATRIX GREEN', 'OCEAN BLUE', 'CRIMSON RED', 'MINIMAL WHITE', 'MONOCHROME']) {
+    const th = getTheme(name)
+    assert.equal(th.name, normalizeThemeName(name))
+  }
+
+  const originalWrite = process.stdout.write
+  const chunks = []
+  process.stdout.write = (chunk) => {
+    chunks.push(String(chunk))
+    return true
+  }
+
+  try {
+    const dashboard = new Dashboard(makeStubs())
+    dashboard.running = true
+    dashboard.render()
+    const firstBytes = chunks.join('').length
+    assert.ok(firstBytes > 200)
+
+    chunks.length = 0
+    // Em quadros consecutivos, apenas linhas alteradas (ex.: CPU) são reescritas, nunca o cabeçalho fixo
+    dashboard.render()
+    const secondFrame = chunks.join('')
+    assert.equal(secondFrame.includes('SISTEMA'), false, 'cabeçalho/caixas estáticas não são reescritas')
+    assert.ok(secondFrame.length < firstBytes)
+
+    dashboard.setTheme('MATRIX GREEN')
+    assert.ok(chunks.join('').includes('MATRIX GREEN'))
+
+    dashboard.timer = null
+    dashboard.stop()
+  } finally {
+    process.stdout.write = originalWrite
+  }
+})
+
+test('box e progressBar suportam fallback ASCII quando VIEWER_ASCII=1', async () => {
+  const { box, progressBar } = await import('../src/utils/text.js')
+  const asciiBox = box('TEST', ['linha'], 20, { ascii: true })
+  assert.ok(asciiBox[0].startsWith('+'))
+  assert.equal(progressBar(0.5, 4, { ascii: true }), '##--')
+})
+
