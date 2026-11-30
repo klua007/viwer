@@ -88,15 +88,16 @@ export async function bootstrap() {
   runtime.instanceLock = new InstanceLock({
     lockFile: path.join(runtimeDir, 'viewer.pid'),
     role: 'viewer',
-    expectedHints: ['node', 'index.js'],
+    expectedHints: ['index.js'],
   })
   const lockRes = runtime.instanceLock.acquire({
     supervised: process.env.VIEWER_SUPERVISED === '1',
   })
   if (!lockRes.acquired) {
     const holderPid = lockRes.holder?.pid ?? '?'
+    const holderCmd = lockRes.holder?.cmdline ? ` [${lockRes.holder.cmdline}]` : ''
     log.error(
-      `outra instância do Viewer já está ativa (PID ${holderPid}). ` +
+      `outra instância do Viewer já está ativa (PID ${holderPid}${holderCmd}). ` +
         'Use `./viewerctl status` para inspecionar ou `./viewerctl stop` antes de iniciar outra.'
     )
     closeLogger()

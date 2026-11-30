@@ -171,6 +171,14 @@ test('Resiliência 8-9: InstanceLock impede duplicidade real e limpa locks obsol
     assert.equal(res2.staleCleaned, true)
     lock1.release()
 
+    // PID vivo de outro processo (não correspondente a index.js) é tratado como obsoleto e limpo
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: process.ppid, role: 'viewer' }))
+    const strictLock = new InstanceLock({ lockFile, role: 'viewer', expectedHints: ['index.js'] })
+    const resUnrelated = strictLock.acquire()
+    assert.equal(resUnrelated.acquired, true)
+    assert.equal(resUnrelated.staleCleaned, true)
+    strictLock.release()
+
     // Outro processo vivo (usando node) não deixa adquirir duplicado
     const child = spawnSync(
       process.execPath,

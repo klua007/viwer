@@ -10,16 +10,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-/** Verifica se um PID está ativo no sistema operacional. */
+/** Verifica se um PID está ativo e pertence ao mesmo usuário. */
 export function isPidAlive(pid) {
   const num = Number(pid)
   if (!Number.isInteger(num) || num <= 0) return false
   try {
     process.kill(num, 0)
     return true
-  } catch (error) {
-    // EPERM significa que o processo existe (outro usuário), ESRCH que não existe
-    return error?.code === 'EPERM'
+  } catch {
+    // ESRCH (inexistente) ou EPERM (outro usuário/UID no Android) não pertencem ao Viewer
+    return false
   }
 }
 
@@ -46,8 +46,12 @@ export function readPidCommandLine(pid) {
 export function isMatchingProcess(pid, expectedHints = ['node']) {
   if (!isPidAlive(pid)) return false
   if (!expectedHints || expectedHints.length === 0) return true
+  const hasProc = fs.existsSync('/proc/self/cmdline')
   const cmdline = readPidCommandLine(pid)
-  if (!cmdline) return true // SO sem /proc (ex.: macOS/Windows) confia no kill(pid,0)
+  if (!cmdline) {
+    // Em Linux/Android/Termux com /proc ativo, processo do mesmo usuário sem cmdline legível é inválido/encerrado
+    return !hasProc
+  }
   const lower = cmdline.toLowerCase()
   return expectedHints.some((hint) => lower.includes(String(hint).toLowerCase()))
 }
@@ -85,11 +89,13 @@ export class InstanceLock {
         return { exists: true, alive: true, stale: false, corrupt: false, data }
       }
       const alive = isMatchingProcess(pid, this.expectedHints)
+      const cmdline = alive ? readPidCommandLine(pid) : null
       return {
         exists: true,
         alive,
         stale: !alive,
         corrupt: false,
+        cmdline,
         data,
       }
     } catch {
@@ -109,7 +115,11 @@ export class InstanceLock {
 
     if (status.exists) {
       if (status.alive && status.data?.pid !== process.pid) {
-        return { acquired: false, staleCleaned: false, holder: status.data }
+        return {
+          acquired: false,
+          staleCleaned: false,
+          holder: { ...status.data, cmdline: status.cmdline ?? null },
+        }
       }
       if (status.stale || status.corrupt) {
         this.#removeFileSilently()

@@ -42,12 +42,12 @@ function getPaths(config) {
     supLock: new InstanceLock({
       lockFile: path.join(runtimeDir, 'supervisor.pid'),
       role: 'supervisor',
-      expectedHints: ['node', 'supervisor'],
+      expectedHints: ['supervisor.js'],
     }),
     viewerLock: new InstanceLock({
       lockFile: path.join(runtimeDir, 'viewer.pid'),
       role: 'viewer',
-      expectedHints: ['node', 'index.js'],
+      expectedHints: ['index.js'],
     }),
     statusFile: path.join(runtimeDir, 'supervisor-status.json'),
     heartbeatFile: path.join(runtimeDir, 'heartbeat.json'),
@@ -132,12 +132,18 @@ async function cmdStop(config, paths) {
     /* já encerrou */
   }
 
-  const stopped = await waitUntil(() => !paths.supLock.inspect().alive && !paths.viewerLock.inspect().alive, 7000)
-  if (!stopped && viewer.alive && viewer.data.pid !== targetPid) {
-    try {
-      process.kill(viewer.data.pid, 'SIGTERM')
-    } catch {
-      /* ignora */
+  const stopped = await waitUntil(() => !paths.supLock.inspect().alive && !paths.viewerLock.inspect().alive, 5000)
+  if (!stopped) {
+    for (const lock of [paths.supLock, paths.viewerLock]) {
+      const info = lock.inspect()
+      if (info.alive && info.data?.pid) {
+        try {
+          process.kill(info.data.pid, 'SIGKILL')
+        } catch {
+          /* ignora */
+        }
+      }
+      lock.release()
     }
   }
   process.stdout.write(`[viewerctl] Serviço encerrado com segurança (PID ${targetPid}).\n`)
