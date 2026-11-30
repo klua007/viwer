@@ -321,20 +321,47 @@ export class Dashboard {
     )
 
     const qMetrics = this.pipeline?.queue?.getMetrics?.() ?? { pending: 0, active: 0 }
+    const storage = this.pipeline?.getStorageMetrics?.() ?? {
+      activeDownloads: 0,
+      completedDownloads: snap.session.mediaRecovered,
+      failedDownloads: snap.session.errors,
+      lastError: null,
+      lastSavedFile: null,
+      saveDir: this.config.get('media.saveDir') || 'media/saved',
+      storageState: 'OK',
+      freeBytes: this.diskInfo?.free ?? null,
+    }
     const totalOps = snap.session.mediaRecovered + snap.session.errors
     const successRate =
       totalOps > 0 ? Math.round((snap.session.mediaRecovered / totalOps) * 100) : 100
+    const freeSpaceText =
+      storage.freeBytes != null
+        ? formatBytes(storage.freeBytes)
+        : this.diskInfo
+          ? formatBytes(this.diskInfo.free)
+          : '—'
+    const lastSavedText = storage.lastSavedFile
+      ? `${truncate(storage.lastSavedFile.name, 18)} (${formatBytes(storage.lastSavedFile.sizeBytes)})`
+      : 'nenhum'
+    const lastErrText = storage.lastError ? truncate(storage.lastError, 28) : 'nenhum'
 
     const actBox = box(
       t('dashboard.activity'),
       [
         this.#row('Tarefas / Fila', th.value(`${snap.session.messagesProcessed} • fila ${qMetrics.pending}+${qMetrics.active}`)),
         this.#row(
-          'Sucesso / Erros',
-          `${th.ok(String(snap.session.mediaRecovered))} ok • ${
-            snap.session.errors ? th.error(String(snap.session.errors)) : th.value('0')
+          'Downloads Atv/Ok/Err',
+          `${th.value(String(storage.activeDownloads))} atv • ${th.ok(String(storage.completedDownloads))} ok • ${
+            storage.failedDownloads ? th.error(String(storage.failedDownloads)) : th.value('0')
           } err (${successRate}%)`
         ),
+        this.#row(
+          'Armazenamento',
+          `${storage.storageState === 'OK' ? th.ok('OK') : th.error(storage.storageState)} • ${th.value(freeSpaceText)} livres`
+        ),
+        this.#row('Pasta de Destino', th.value(truncate(storage.saveDir, width - 27))),
+        this.#row('Último Salvamento', th.value(lastSavedText)),
+        this.#row('Último Erro', storage.lastError ? th.error(lastErrText) : th.muted('nenhum')),
         this.#row(t('dashboard.cache'), th.value(`${this.cache.size} view once`)),
       ],
       width,

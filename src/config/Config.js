@@ -12,6 +12,7 @@
  */
 
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { ROOT_DIR } from '../constants.js'
 import {
@@ -247,7 +248,12 @@ export class Config {
   }
 
   resolvePath(relative) {
-    return path.isAbsolute(relative) ? relative : path.join(ROOT_DIR, relative)
+    if (!relative || typeof relative !== 'string') return ROOT_DIR
+    const trimmed = relative.trim()
+    if (trimmed === '~' || trimmed.startsWith('~/')) {
+      return path.join(os.homedir(), trimmed.slice(2))
+    }
+    return path.isAbsolute(trimmed) ? trimmed : path.join(ROOT_DIR, trimmed)
   }
 }
 

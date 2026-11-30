@@ -22,6 +22,7 @@ import { defaults, CONFIG_FILE_NAME, CONFIG_SAMPLE_NAME } from '../config/defaul
 import { mergeConfig, detectUnknownKeys } from '../config/Config.js'
 import { formatBytes } from '../utils/text.js'
 import { gitExecOptions, isGitAuthError, remoteBranchRefspec } from '../utils/git.js'
+import { diagnoseStorage } from '../viewer/storage.js'
 
 export const Severity = Object.freeze({
   OK: 'OK',
@@ -65,6 +66,7 @@ export class DoctorService {
     await this.#checkBaileys()
     await this.#checkFiles()
     await this.#checkDirectoriesAndPermissions()
+    await this.#checkMediaStorage()
     await this.#checkConfig()
     await this.#checkDatabase()
     await this.#checkSession()
@@ -263,6 +265,43 @@ export class DoctorService {
           'Permissões',
           'sem permissão de escrita',
           'Verifique as permissões da pasta (No Termux: termux-setup-storage)'
+        )
+      )
+    }
+  }
+
+  async #checkMediaStorage() {
+    let saveDir = defaults.media.saveDir
+    let minFreeMB = defaults.media.minFreeSpaceMB
+    try {
+      const cfgFile = path.join(ROOT_DIR, CONFIG_FILE_NAME)
+      if (fs.existsSync(cfgFile)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgFile, 'utf8'))
+        if (parsed?.media?.saveDir) saveDir = parsed.media.saveDir
+        if (Number.isFinite(parsed?.media?.minFreeSpaceMB)) minFreeMB = parsed.media.minFreeSpaceMB
+      }
+    } catch {
+      /* usa padrão */
+    }
+    const resolved = path.isAbsolute(saveDir) ? saveDir : path.join(ROOT_DIR, saveDir)
+    const diag = await diagnoseStorage(resolved, { testWrite: true, minFreeSpaceMB: minFreeMB })
+    if (diag.ok) {
+      this.#add(
+        new CheckResult(
+          Severity.OK,
+          'Armazenamento Mídia',
+          `${diag.resolvedDir} (${diag.location?.kind ?? 'local'}, teste escrita/SHA-256/limpeza OK)`
+        )
+      )
+    } else {
+      this.#add(
+        new CheckResult(
+          diag.state === 'PERMISSION_DENIED' || diag.state === 'NO_SPACE'
+            ? Severity.ERROR
+            : Severity.WARNING,
+          'Armazenamento Mídia',
+          diag.error || 'falha no teste de escrita',
+          diag.suggestion || 'Verifique media.saveDir em viewer.config.json'
         )
       )
     }

@@ -5,6 +5,7 @@ node_modules/
 session/
 sessions/
 data/
+media/
 logs/
 backups/
 tmp/

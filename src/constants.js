@@ -109,6 +109,7 @@ export const EVENTS = Object.freeze({
   RECOVERY_DOWNLOAD_START: 'viewer:recovery:download:start',
   RECOVERY_DOWNLOAD_PROGRESS: 'viewer:recovery:download:progress',
   RECOVERY_DOWNLOAD_COMPLETE: 'viewer:recovery:download:complete',
+  RECOVERY_SAVED: 'viewer:recovery:saved',
   RECOVERY_SEND_START: 'viewer:recovery:send:start',
   RECOVERY_SEND_COMPLETE: 'viewer:recovery:send:complete',
   RECOVERY_COMPLETE: 'viewer:recovery:complete',

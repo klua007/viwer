@@ -31,3 +31,21 @@ Se uma queda brusca deixar locks ou temporários órfãos:
 ```
 
 O comando remove apenas locks `.pid` obsoletos (validados por PID e cmdline) e arquivos temporários em `data/temp/`, executando em seguida o diagnóstico `DoctorService --fix` sem apagar credenciais.
+
+## Armazenamento Persistente de Mídias & Termux
+
+Por padrão (`media.saveToDisk: true`), toda mídia recuperada é gravada em `media.saveDir` (`media/saved`, organizada por tipo) **antes** da remoção do temporário, com:
+- escrita segura via `.tmp` na mesma partição + `fsync` + `rename` atômico;
+- confirmação pós-escrita obrigatória (`stat` > 0 bytes + recálculo de **SHA-256** no disco);
+- nomes únicos sem colisão (`arquivo.jpg`, `arquivo-2.jpg`...);
+- retry controlado apenas para falhas transitórias (`NETWORK`, `TIMEOUT`, `EBUSY`/`EMFILE`), sem loops infinitos em erros de permissão ou falta de espaço.
+
+### Termux / Android (Interno vs Compartilhado)
+- **Armazenamento privado (`media/saved`)**: funciona sem permissão extra e persiste após reinício, mas não aparece em galerias/gerenciadores de arquivos comuns do Android.
+- **Armazenamento compartilhado (`~/storage/shared/Download/Viewer`)**: visível na Galeria/Arquivos do Android. No Termux, execute antes:
+  ```bash
+  termux-setup-storage
+  ```
+  E autorize **"Arquivos e Mídia"** para o app Termux nas Configurações do Android.
+- **Teste de gravação em produção:** use `/storage` no menu ou `./viewerctl storage` no terminal para testar criar, gravar, validar SHA-256 e remover um arquivo real no diretório configurado.
+

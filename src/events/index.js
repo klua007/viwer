@@ -92,22 +92,43 @@ export function registerEventBridge({ pipeline, cache, stats, config }) {
     stats.messageProcessed()
 
     // Toda View Once recebida é indexada — base dos Métodos 1 e 2.
-    const indexed = pipeline.indexIncoming(message)
+    const indexedMediaType = pipeline.indexIncoming(message)
 
     // Canais: o protocolo não entrega resposta nem autoria de reação, então
     // a View Once é recuperada automaticamente ao chegar (padrão ligado).
+    const chatKind = classifyChatJid(parsed.remoteJid)
     if (
-      indexed &&
-      classifyChatJid(parsed.remoteJid) === 'canal' &&
+      indexedMediaType &&
+      chatKind === 'canal' &&
       config.get('features.recoverChannelsAuto')
     ) {
-      log.info('View Once de canal recebida — recuperação automática iniciada')
+      log.info(`evento recebido (canal) — mídia identificada: ${indexedMediaType} — recuperação automática iniciada`)
       void pipeline.recover({
         source: 'channel-auto',
         chatJid: message.key.remoteJid,
         targetKey: { remoteJid: message.key.remoteJid, id: message.key.id },
       })
       return
+    }
+
+    // Recuperação automática configurável (desativada por padrão)
+    const autoCfg = config.get('features.autoRecover')
+    if (indexedMediaType && autoCfg?.enabled) {
+      const allowedScope =
+        (chatKind === 'grupo' && autoCfg.groups !== false) ||
+        (chatKind === 'privado' && autoCfg.private !== false)
+      const allowedType =
+        !Array.isArray(autoCfg.types) ||
+        autoCfg.types.length === 0 ||
+        autoCfg.types.includes(indexedMediaType)
+      if (allowedScope && allowedType) {
+        log.info(`evento recebido (${chatKind}) — autoRecover para ${indexedMediaType}`)
+        void pipeline.recover({
+          source: 'auto',
+          chatJid: message.key.remoteJid,
+          targetKey: { remoteJid: message.key.remoteJid, id: message.key.id },
+        })
+      }
     }
 
     // Ponto de extensão para plugins/menu futuro (baixo acoplamento).

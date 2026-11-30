@@ -98,12 +98,18 @@ export const defaults = {
   },
 
   media: {
+    saveToDisk: true,
+    saveDir: 'media/saved',
+    organizeByType: true,
     tempDir: 'tmp',
     maxFileSizeMB: 200,
     maxConcurrent: 2,
     maxQueueSize: 50,
     downloadTimeoutMs: 180000,
     sendTimeoutMs: 180000,
+    maxRetries: 2,
+    retryDelayMs: 1500,
+    minFreeSpaceMB: 25,
   },
 
   cache: {
@@ -192,6 +198,7 @@ export const defaults = {
 export const PROTECTED_PATHS = Object.freeze([
   'session',
   'data',
+  'media',
   'logs',
   'backups',
   'tmp',

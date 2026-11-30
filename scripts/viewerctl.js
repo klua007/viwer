@@ -24,8 +24,9 @@ import {
 } from '../src/supervisor/TermuxService.js'
 import { DoctorService } from '../src/doctor/DoctorService.js'
 import { cleanupTempFiles } from '../src/utils/fs.js'
+import { cleanupOrphanSaveTemps, diagnoseStorage } from '../src/viewer/storage.js'
 import { formatUptime } from '../src/utils/time.js'
-import { box } from '../src/utils/text.js'
+import { box, formatBytes } from '../src/utils/text.js'
 
 configureLogger({ level: 'silent', fileEnabled: false, dir: 'logs', maxFileSizeMB: 1, maxFiles: 1 })
 
@@ -280,8 +281,33 @@ async function cmdRepair(config, paths) {
   if (removedTmp > 0) {
     process.stdout.write(`[viewerctl] ${removedTmp} arquivo(s) temporário(s) limpo(s).\n`)
   }
+  const removedPartial = await cleanupOrphanSaveTemps(
+    config.resolvePath(config.get('media.saveDir') || 'media/saved')
+  )
+  if (removedPartial > 0) {
+    process.stdout.write(`[viewerctl] ${removedPartial} arquivo(s) parcial(is) .tmp removido(s).\n`)
+  }
   const doctor = new DoctorService({ fix: true, json: false, offline: true })
   return doctor.run()
+}
+
+async function cmdStorage(config) {
+  const targetDir = config.resolvePath(config.get('media.saveDir') || 'media/saved')
+  const minMB = Number(config.get('media.minFreeSpaceMB') ?? 25)
+  const diag = await diagnoseStorage(targetDir, { testWrite: true, minFreeSpaceMB: minMB })
+  process.stdout.write('\n=== DIAGNÓSTICO DE ARMAZENAMENTO ===\n')
+  process.stdout.write(`Estado           : ${diag.state}\n`)
+  process.stdout.write(`Destino          : ${diag.resolvedDir ?? targetDir}\n`)
+  process.stdout.write(`Tipo (Termux)    : ${diag.location?.kind ?? 'local'}\n`)
+  process.stdout.write(`Obs.             : ${diag.location?.hint ?? '—'}\n`)
+  process.stdout.write(
+    `Espaço livre     : ${diag.freeBytes != null ? formatBytes(diag.freeBytes) : 'indisponível'}\n`
+  )
+  process.stdout.write(`Teste R/W+SHA256 : ${diag.writeTestPassed ? 'APROVADO' : 'FALHOU'}\n`)
+  if (diag.error) process.stdout.write(`Erro             : ${diag.error}\n`)
+  if (diag.suggestion) process.stdout.write(`Correção         : ${diag.suggestion}\n`)
+  process.stdout.write('\n')
+  return diag.ok ? 0 : 1
 }
 
 function printHelp() {
@@ -302,6 +328,7 @@ Comandos:
   install-service     Instala estrutura runit ($PREFIX/var/service/viewer)
   uninstall-service   Remove o serviço runit preservando sessão e dados
   repair              Limpa locks obsoletos/temporários e roda Doctor --fix
+  storage             Testa criação, gravação, validação SHA-256 e remoção de mídia
 `)
 }
 
@@ -343,6 +370,9 @@ switch (command) {
     break
   case 'repair':
     code = await cmdRepair(config, paths)
+    break
+  case 'storage':
+    code = await cmdStorage(config)
     break
   default:
     printHelp()

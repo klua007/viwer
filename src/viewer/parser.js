@@ -61,9 +61,14 @@ export function parseMessage(waMessage) {
     reaction: null,
   }
 
-  // Resposta: extrai contexto da mensagem citada.
-  const extended = content?.extendedTextMessage
-  const contextInfo = extended?.contextInfo
+  // Resposta: extrai contexto da mensagem citada (suporta texto, imagem, vídeo, áudio, documento, sticker).
+  const contextInfo =
+    content?.extendedTextMessage?.contextInfo ??
+    content?.imageMessage?.contextInfo ??
+    content?.videoMessage?.contextInfo ??
+    content?.audioMessage?.contextInfo ??
+    content?.documentMessage?.contextInfo ??
+    content?.stickerMessage?.contextInfo
   if (contextInfo?.stanzaId && contextInfo?.quotedMessage) {
     parsed.quoted = {
       stanzaId: String(contextInfo.stanzaId),

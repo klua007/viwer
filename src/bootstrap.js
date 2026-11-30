@@ -27,6 +27,7 @@ import { MenuManager } from './menu/index.js'
 import { InstanceLock } from './supervisor/InstanceLock.js'
 import { HeartbeatEmitter } from './supervisor/Heartbeat.js'
 import { getBaileys, getBaileysVersion } from './lib/baileys.js'
+import { cleanupOrphanSaveTemps, diagnoseStorage } from './viewer/storage.js'
 import { ensureDir, cleanupTempFiles } from './utils/fs.js'
 import { setLanguage, t } from './i18n/index.js'
 
@@ -116,6 +117,9 @@ export async function bootstrap() {
 
   const cleanedTemp = await cleanupTempFiles(config.resolvePath(config.get('media.tempDir')), 0)
   if (cleanedTemp > 0) log.info(`${cleanedTemp} arquivo(s) temporário(s) órfão(s) removido(s)`)
+  const saveDirPath = config.resolvePath(config.get('media.saveDir') || 'media/saved')
+  const cleanedPartial = await cleanupOrphanSaveTemps(saveDirPath)
+  if (cleanedPartial > 0) log.info(`${cleanedPartial} arquivo(s) parcial(is) .tmp removido(s) de ${saveDirPath}`)
 
   runtime.db = new Database({
     file: config.resolvePath(config.get('database.file')),
@@ -149,7 +153,7 @@ export async function bootstrap() {
 
   lifecycle.register('pipeline', {
     critical: true,
-    init: () => {
+    init: async () => {
       runtime.pipeline = new RecoveryPipeline({
         cache: runtime.cache,
         stats: runtime.stats,
@@ -157,6 +161,22 @@ export async function bootstrap() {
         getSocket: () => runtime.connection.getSocket(),
         getSelfJid: () => runtime.connection.getSelfJid(),
       })
+      const saveToDisk = config.get('media.saveToDisk') !== false
+      if (saveToDisk) {
+        const diag = await diagnoseStorage(
+          config.resolvePath(config.get('media.saveDir') || 'media/saved'),
+          {
+            testWrite: true,
+            minFreeSpaceMB: Number(config.get('media.minFreeSpaceMB') ?? 25),
+          }
+        )
+        runtime.pipeline.applyStorageDiagnostic(diag)
+        if (!diag.ok) {
+          log.warn(`alerta de armazenamento: ${diag.error}${diag.suggestion ? ` — ${diag.suggestion}` : ''}`)
+        } else {
+          log.info(`armazenamento validado: ${diag.resolvedDir} (${diag.location?.kind ?? 'local'})`)
+        }
+      }
       runtime.unbridgeEvents = registerEventBridge({
         pipeline: runtime.pipeline,
         cache: runtime.cache,

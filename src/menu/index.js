@@ -35,6 +35,7 @@ import { formatUptime } from '../utils/time.js'
 import { formatBytes } from '../utils/text.js'
 import { processMemory } from '../utils/system.js'
 import { setLanguage } from '../i18n/index.js'
+import { diagnoseStorage } from '../viewer/storage.js'
 
 const log = createLogger('MENU')
 
@@ -217,7 +218,7 @@ export class MenuManager {
         [
           `*${APP_NAME} V2 — Menu Principal*`,
           '',
-          '• *Sistema*: /status, /ping, /version, /health, /about',
+          '• *Sistema*: /status, /ping, /version, /health, /storage, /about',
           '• *Dados & Logs*: /stats, /logs, /backup',
           '• *Personalização*: /config, /theme, /language',
           '• *Sessão & Extensões*: /session, /plugins, /help',
@@ -346,6 +347,37 @@ export class MenuManager {
           `Banco: ${dbHealth.ok === false ? 'degradado' : 'íntegro'}`,
           `Memória RSS: ${formatBytes(processMemory())}`,
         ].join('\n')
+      },
+    })
+
+    this.registerCommand('storage', {
+      description: 'Testa criação, gravação, validação SHA-256 e remoção no diretório de mídia',
+      privileged: true,
+      handler: async () => {
+        const rawDir = this.config?.get?.('media.saveDir') || 'media/saved'
+        const targetDir = this.config?.resolvePath
+          ? this.config.resolvePath(rawDir)
+          : rawDir
+        const minMB = Number(this.config?.get?.('media.minFreeSpaceMB') ?? 25)
+        const diag = await diagnoseStorage(targetDir, { testWrite: true, minFreeSpaceMB: minMB })
+        this.pipeline?.applyStorageDiagnostic?.(diag)
+        const metrics = this.pipeline?.getStorageMetrics?.()
+        const lines = [
+          `*Diagnóstico de Armazenamento*`,
+          `Estado: ${diag.state} (${diag.ok ? 'escrita/validação/remoção OK' : 'FALHA'})`,
+          `Destino: ${diag.resolvedDir ?? targetDir}`,
+          `Tipo (Termux): ${diag.location?.kind ?? 'local'} — ${diag.location?.hint ?? ''}`,
+          `Espaço livre: ${diag.freeBytes != null ? formatBytes(diag.freeBytes) : 'indisponível'}`,
+          `Teste gravação/SHA-256/exclusão: ${diag.writeTestPassed ? 'APROVADO' : 'FALHOU'}`,
+        ]
+        if (metrics?.lastSavedFile) {
+          lines.push(
+            `Último salvo: ${metrics.lastSavedFile.name} (${formatBytes(metrics.lastSavedFile.sizeBytes)})`
+          )
+        }
+        if (diag.error) lines.push(`Erro: ${diag.error}`)
+        if (diag.suggestion) lines.push(`Como corrigir: ${diag.suggestion}`)
+        return lines.join('\n')
       },
     })
 

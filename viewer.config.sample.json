@@ -26,12 +26,18 @@
     "autoRecover": { "enabled": false, "types": [], "groups": true, "private": true }
   },
   "media": {
+    "saveToDisk": true,
+    "saveDir": "media/saved",
+    "organizeByType": true,
     "tempDir": "tmp",
     "maxFileSizeMB": 200,
     "maxConcurrent": 2,
     "maxQueueSize": 50,
     "downloadTimeoutMs": 180000,
-    "sendTimeoutMs": 180000
+    "sendTimeoutMs": 180000,
+    "maxRetries": 2,
+    "retryDelayMs": 1500,
+    "minFreeSpaceMB": 25
   },
   "cache": {
     "maxEntries": 500,
