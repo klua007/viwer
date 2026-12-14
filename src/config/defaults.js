@@ -76,6 +76,7 @@ export const defaults = {
   },
 
   connection: {
+    authMode: 'pairing',
     phoneNumber: '',
     customPairingCode: '',
     sessionDir: 'session',

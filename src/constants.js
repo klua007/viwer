@@ -51,9 +51,9 @@ export const PAIRING_PLATFORM_DISPLAY = 'Viewer'
  * Todos preparados; canal ativo é definido em configuração (`update.channel`).
  */
 export const RELEASE_CHANNELS = Object.freeze({
-  stable: Object.freeze({ branch: 'main', active: true, label: 'Stable' }),
-  beta: Object.freeze({ branch: 'beta', active: true, label: 'Beta' }),
-  dev: Object.freeze({ branch: 'develop', active: true, label: 'Development' }),
+  stable: Object.freeze({ branch: 'main', fallbackBranch: 'arena/3aef9bfd-viwer', active: true, label: 'Stable' }),
+  beta: Object.freeze({ branch: 'beta', active: false, label: 'Beta' }),
+  dev: Object.freeze({ branch: 'develop', active: false, label: 'Development' }),
 })
 
 /**

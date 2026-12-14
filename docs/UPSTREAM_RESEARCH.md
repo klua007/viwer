@@ -1,0 +1,25 @@
+# Pesquisa upstream — 14/12/2026
+
+## Escopo
+Conexão autorizada, eventos, autenticação e mídias comuns. Não inclui contornar controles de visualização única, expiração ou privacidade.
+
+| Projeto | Branch / commit observado | Data UTC | Avaliação |
+|---|---|---|---|
+| [WhiskeySockets/Baileys](https://github.com/WhiskeySockets/Baileys) | master / 59987a5a191aabfc96eb4dbd9789721478d84d1a | 2026-12-14 | Candidato prioritário; documentação de migração 7.2.x e publicação npm ativa. |
+| [Otakump4/boruto_vk7-baileys](https://github.com/Otakump4/boruto_vk7-baileys) | main / 91cd43c295fba2b2523dfb61769cf91317ed3f2b | 2025-10-09 | Repositório MIT citado pelo adaptador; atividade inferior ao upstream. |
+| [Itsukichann/Baileys](https://github.com/Itsukichann/Baileys) | master / b9dfbbae1328a20d62311d4521d35ff39e017557 | 2026-12-06 | MIT; alternativa a avaliar, não presumir compatibilidade. |
+| [borutovk7/baileys](https://github.com/borutovk7/baileys) | não acessível na consulta | — | Fork do Session Doctor; não assumir atualização. |
+| [WPPConnect](https://github.com/wppconnect-team/wppconnect) | master / 5bcf056b559f3f5f0a0110e13984b7b1b5827437 | 2026-12-14 | Arquitetura baseada em navegador/Puppeteer, maior custo potencial no Termux. |
+| [whatsapp-web.js](https://github.com/wwebjs/whatsapp-web.js) | main (documentação de tipos consultada) | não confirmada | Eventos de autenticação, desconexão e mensagens; depende de navegador. |
+
+Referências: [npm Baileys](https://www.npmjs.com/package/@whiskeysockets/baileys), [migração v7.2](https://baileys.wiki/migration/v7-2-0), [troubleshooting](https://github.com/WhiskeySockets/docs/blob/main/advanced/troubleshooting.mdx), [tipos whatsapp-web.js](https://github.com/wwebjs/whatsapp-web.js/blob/main/index.d.ts).
+
+## Estado interno
+Base 4dbd904, branch arena/3aef9bfd-viwer. main contém apenas README; arena/3e5dd779-viwer está 13 commits atrás da base; arena/01a0b53f-viwer contém o Viewer inicial, arena/01a0e0cb-viwer o Doctor inicial, arena/4201de77-viwer o teardown separado. Não integrar teardown automático.
+
+Lockfiles da base: @lucasmod/boruto-vk7-baileys 2.1.0, @boruto_vk7/baileys 1.0.28-rc14-eduh.0 e alias @itsukichan/libsignal-node 1.0.1.
+
+Decisão: não substituir dependências de conexão sem gerar lockfiles reproduzíveis e testar API ESM, credenciais, QR, reconexão e Android ARM64 em conta de teste autorizada. As versões npm atuais exatas dos forks não foram verificadas integralmente. Nenhum código de terceiros foi copiado. A falha de pareamento em produção ainda não foi reproduzida.
+
+## Entrega incremental
+Este PR corrige a seleção de canais, valida a origem Git, impede sobrescrita de histórico divergente e exclusão emergencial de sessão, inclui authMode na configuração e adiciona testes de regressão. Não é uma versão 3.0.0 concluída. Pare o Supervisor e o Viewer antes de atualizar. Use ./update.sh --dry-run. Se a validação falhar, confira o estado do Git e reinstale dependências com npm ci. Não publique main antes de validar o PR.

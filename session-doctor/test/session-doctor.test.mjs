@@ -152,3 +152,18 @@ test('servidor protege rotas contra acesso sem token, CSRF e respeita diagnoseOn
     await new Promise((r) => diagServer.close(r))
   }
 })
+
+test('falha ao arquivar sessão não permite exclusão de emergência', async () => {
+  const dirs = makeTempDirs()
+  try {
+    fs.mkdirSync(dirs.sessionDir, { recursive: true })
+    const creds = path.join(dirs.sessionDir, 'creds.json')
+    fs.writeFileSync(creds, '{}')
+    // Destino dentro da própria sessão: rename deve falhar.
+    const mgr = new SessionManager({ ...dirs, trashDir: path.join(dirs.sessionDir, 'trash'), logLevel: 'silent' })
+    await assert.rejects(() => mgr.wipe({ confirm: true }), /Não foi possível arquivar/)
+    assert.equal(fs.existsSync(creds), true)
+  } finally {
+    fs.rmSync(dirs.base, { recursive: true, force: true })
+  }
+})

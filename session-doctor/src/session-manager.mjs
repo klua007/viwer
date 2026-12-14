@@ -217,9 +217,7 @@ export class SessionManager extends EventEmitter {
           removed.push(dest)
           this.log('warn', `Sessão velha movida para a lixeira: ${dest}`)
         } catch {
-          await rm(this.sessionDir, { recursive: true, force: true })
-          removed.push(this.sessionDir)
-          this.log('warn', `Não deu pra mover; pasta apagada: ${this.sessionDir}`)
+          throw new Error('Não foi possível arquivar a sessão. Nenhum apagamento de emergência foi executado.')
         }
       }
     } else {

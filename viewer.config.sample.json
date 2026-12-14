@@ -6,6 +6,7 @@
     "profile": "balanced"
   },
   "connection": {
+    "authMode": "pairing",
     "phoneNumber": "",
     "customPairingCode": "",
     "sessionDir": "session",
