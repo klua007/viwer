@@ -4,7 +4,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeConfig } from '../src/config/Config.js'
+import { Config, mergeConfig, normalizeLegacyValues } from '../src/config/Config.js'
 import { defaults } from '../src/config/defaults.js'
 
 test('usuário vazio recebe todos os padrões com aviso por seção', () => {
@@ -50,4 +50,17 @@ test('arrays são tratados como valores folha', () => {
 test('nunca lança exceção (usuário null/lixo)', () => {
   assert.doesNotThrow(() => mergeConfig(defaults, null))
   assert.doesNotThrow(() => mergeConfig(defaults, 'lixo'))
+})
+
+test('config aceita QR, normaliza modo inválido e bloqueia caminhos perigosos', () => {
+  const values = mergeConfig(defaults, { connection: { authMode: 'qr' } })
+  const config = new Config(values, '', [])
+  assert.equal(config.get('connection.authMode'), 'qr')
+  assert.equal(config.set('__proto__.viwerTestPollution', true), false)
+  assert.equal(config.set('constructor.prototype.viwerTestPollution', true), false)
+  assert.equal(config.get('constructor'), undefined)
+  assert.equal(Object.prototype.viwerTestPollution, undefined)
+  assert.equal(config.set('connection.authMode', 'invalid'), true)
+  normalizeLegacyValues(values)
+  assert.equal(config.get('connection.authMode'), 'pairing')
 })

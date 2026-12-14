@@ -6,10 +6,15 @@
     "profile": "balanced"
   },
   "connection": {
+    "authMode": "pairing",
     "phoneNumber": "",
     "customPairingCode": "",
     "sessionDir": "session",
-    "browser": ["Ubuntu", "Viewer", "2.0.0"],
+    "browser": [
+      "Ubuntu",
+      "Viewer",
+      "2.0.0"
+    ],
     "reconnect": {
       "enabled": true,
       "maxAttempts": 0,
@@ -20,10 +25,19 @@
     "markOnlineOnConnect": true
   },
   "features": {
-    "recoverOnReply": true,
-    "recoverOnReaction": true,
-    "recoverChannelsAuto": true,
-    "autoRecover": { "enabled": false, "types": [], "groups": true, "private": true }
+    "recoverOnReply": false,
+    "recoverOnReaction": false,
+    "recoverChannelsAuto": false,
+    "autoRecover": {
+      "enabled": false,
+      "types": [],
+      "groups": true,
+      "private": true
+    },
+    "ordinaryMedia": {
+      "enabled": true,
+      "authorizedChats": []
+    }
   },
   "media": {
     "saveToDisk": true,

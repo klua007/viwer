@@ -76,6 +76,7 @@ export const defaults = {
   },
 
   connection: {
+    authMode: 'pairing',
     phoneNumber: '',
     customPairingCode: '',
     sessionDir: 'session',
@@ -91,9 +92,10 @@ export const defaults = {
   },
 
   features: {
-    recoverOnReply: true,
-    recoverOnReaction: true,
-    recoverChannelsAuto: true,
+    recoverOnReply: false,
+    recoverOnReaction: false,
+    recoverChannelsAuto: false,
+    ordinaryMedia: { enabled: true, authorizedChats: [] },
     autoRecover: { enabled: false, types: [], groups: true, private: true },
   },
 

@@ -1,0 +1,32 @@
+name: Viwer validation
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - run: npm ci --prefix session-doctor
+      - run: cp viewer.config.sample.json viewer.config.json
+      - run: npm run config:check
+      - run: npm test
+      - run: npm run lint
+      - run: npm run session-doctor:test
+      - run: npm audit
+      - name: Audit Session Doctor independently
+        if: always()
+        run: npm audit --prefix session-doctor

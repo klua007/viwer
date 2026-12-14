@@ -45,7 +45,7 @@ reenviados como documento, sem perda do arquivo).
 
 ## Requisitos
 
-- **Node.js LTS 20+** (recomendado: 22 LTS)
+- **Node.js 22.19.0 ou superior** (recomendado: LTS 22 atualizado ou 24)
 - **npm**
 - **git** (necessário para o sistema oficial de atualização)
 - Android/Termux, Linux ou similar
@@ -210,3 +210,9 @@ npm start          # painel web autenticado em http://127.0.0.1:3000
 ## Licença
 
 [MIT](LICENSE)
+
+### Biblioteca compartilhada
+O Viewer e o Session Doctor utilizam a mesma instalação de `@lucasmod/boruto-vk7-baileys` 2.1.0 na raiz. Não instale outra variante dentro de `session-doctor`. Pare o Viewer antes de conectar o Doctor à mesma sessão.
+
+### Mídias comuns autorizadas
+A ponte de eventos processa apenas imagens e vídeos comuns enviados para sua própria conversa ou de chats privados cadastrados com consentimento prévio. Em `viewer.config.json`, configure `features.ordinaryMedia.enabled` e, se necessário, `features.ordinaryMedia.authorizedChats` (lista de JIDs consentidos, vazia por padrão). Os arquivos são salvos em `media.saveDir`. Mensagens de visualização única, temporárias, canais, grupos e sincronizações de histórico são ignorados. Os antigos gatilhos de recuperação protegida não estão conectados à ponte de eventos.

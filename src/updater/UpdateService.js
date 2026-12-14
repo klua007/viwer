@@ -18,17 +18,18 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ROOT_DIR, APP_VERSION, RELEASE_CHANNELS } from '../constants.js'
-import { compareSemver } from '../utils/semver.js'
+import { ROOT_DIR, APP_VERSION } from '../constants.js'
 import { divider, color } from '../utils/text.js'
 import { createBackup, restoreBackup, pruneBackups, isProtectedPath } from './backup.js'
 import { runMigrations } from './migrations.js'
 import { loadConfig } from '../config/Config.js'
-import { getBaileys } from '../lib/baileys.js'
-import { gitExecOptions, isGitAuthError, remoteBranchRefspec } from '../utils/git.js'
+import { gitExecOptions, isGitAuthError } from '../utils/git.js'
+
+import { getReleaseChannel, resolveRelease, decideReleaseUpdate } from './release.js'
 
 const WIDTH = 62
 const DEPENDENCY_FILES = new Set(['package.json', 'package-lock.json', '.npmrc'])
+const DOCTOR_DEPENDENCY_FILES = new Set([...DEPENDENCY_FILES].map((file) => `session-doctor/${file}`))
 const CRITICAL_FILES = ['index.js', 'package.json', 'src/bootstrap.js', 'src/constants.js']
 const HISTORY_FILE = path.join(ROOT_DIR, 'data', 'update-history.json')
 
@@ -47,15 +48,23 @@ function detail(text) {
 /** Valida que a URL do remoto `origin` pertence ao repositório esperado. */
 export function verifyOriginIntegrity(originUrl, expectedOwner, expectedRepo) {
   if (!originUrl || !expectedOwner || !expectedRepo) return { ok: false, reason: 'URL ou repositório ausente' }
-  const normalized = originUrl.toLowerCase().replace(/\.git$/, '')
   const expectedSlug = `${expectedOwner}/${expectedRepo}`.toLowerCase()
-  if (normalized.includes(expectedSlug)) {
-    return { ok: true }
+  let slug = ''
+  const scp = /^git@github\.com:([^/]+\/[^/]+)$/i.exec(originUrl)
+  if (scp) {
+    slug = scp[1]
+  } else {
+    try {
+      const url = new URL(originUrl)
+      if (['https:', 'ssh:'].includes(url.protocol) && url.hostname === 'github.com' && !url.search && !url.hash && !url.port) {
+        slug = url.pathname.replace(/^\//, '')
+      }
+    } catch {
+      // URL inválida.
+    }
   }
-  return {
-    ok: false,
-    reason: `remoto origin (${originUrl}) difere do oficial configurado (${expectedSlug})`,
-  }
+  const ok = slug.replace(/\.git$/i, '').toLowerCase() === expectedSlug
+  return ok ? { ok: true } : { ok: false, reason: 'origin difere do repositório GitHub configurado' }
 }
 
 export function recordUpdateHistory(entry, historyFile = HISTORY_FILE) {
@@ -84,6 +93,7 @@ export class UpdateService {
     this.backupEntry = null
     this.config = null
     this.applied = false
+    this.changedDependencyScopes = []
     this.branch = 'main'
   }
 
@@ -93,7 +103,7 @@ export class UpdateService {
       this.config = await loadConfig()
 
       const channel = await this.#resolveChannel()
-      if (!channel) return 0
+      if (!channel) return 1
 
       step('Verificando versão e integridade do repositório...')
       detail(`instalada: v${APP_VERSION}`)
@@ -102,17 +112,19 @@ export class UpdateService {
 
       step('Buscando atualizações...')
       await this.#checkInternet()
-      const remote = await this.#fetchRemote(channel.branch)
+      const remote = resolveRelease(channel, (args) => git(args, { timeout: 120000 }))
+      this.branch = remote.branch
+      detail(`branch selecionada: ${remote.branch}`)
       detail(`disponível: v${remote.version} (${channel.label})`)
 
       step('Comparando arquivos e changelog...')
-      const decision = this.#compareVersions(remote.version)
+      const decision = decideReleaseUpdate({ installedVersion: APP_VERSION, remoteVersion: remote.version, force: this.force, currentCommit: this.previousCommit, remoteRef: remote.ref, git })
       if (decision === 'up-to-date') {
         process.stdout.write(`\n${color.green('O Viewer já está atualizado.')}\n`)
         return 0
       }
 
-      const changelog = this.#readChangelog(channel.branch)
+      const changelog = this.#readChangelog(remote.branch)
       if (changelog.length) {
         detail('alterações recentes:')
         for (const line of changelog.slice(0, 8)) detail(`  • ${line}`)
@@ -139,8 +151,9 @@ export class UpdateService {
 
       step('Aplicando atualização incremental...')
       this.#applyUpdate(changes)
-      const depsChanged = changes.some((file) => DEPENDENCY_FILES.has(file))
-      if (depsChanged) this.#installDependencies()
+      if (changes.some((file) => DEPENDENCY_FILES.has(file))) this.changedDependencyScopes.push(ROOT_DIR)
+      if (changes.some((file) => DOCTOR_DEPENDENCY_FILES.has(file))) this.changedDependencyScopes.push(path.join(ROOT_DIR, 'session-doctor'))
+      for (const scope of this.changedDependencyScopes) this.#installDependencies(scope)
 
       step('Executando migrações...')
       const executed = runMigrations({
@@ -182,11 +195,7 @@ export class UpdateService {
 
   async #resolveChannel() {
     const name = String(this.channelOverride || this.config.get('update.channel') || 'stable').toLowerCase()
-    const channel = RELEASE_CHANNELS[name]
-    if (!channel) {
-      process.stdout.write(color.red(`Canal desconhecido: "${name}". Opções: stable, beta, dev.\n`))
-      return null
-    }
+    const channel = getReleaseChannel(name)
     detail(`canal: ${channel.label} (${channel.branch})`)
     return channel
   }
@@ -214,17 +223,16 @@ export class UpdateService {
     const owner = this.config.get('update.repoOwner')
     const repo = this.config.get('update.repoName')
     const check = verifyOriginIntegrity(originUrl, owner, repo)
-    if (!check.ok && !this.force) {
-      throw new Error(`${check.reason} (use --force se estiver usando fork autorizado)`)
+    if (!check.ok) {
+      throw new Error(`${check.reason}`)
     }
-    if (!check.ok) detail(`aviso de origem: ${check.reason}`)
   }
 
   #ensureCleanTrackedTree() {
     const dirty = git(['status', '--porcelain', '--untracked-files=no'])
-    if (dirty && !this.force) {
+    if (dirty) {
       throw new Error(
-        'há modificações locais não commitadas em arquivos rastreados. Salve/reverta antes de atualizar ou use --force'
+        'há modificações locais não commitadas em arquivos rastreados. Salve as alterações antes de atualizar'
       )
     }
   }
@@ -244,36 +252,6 @@ export class UpdateService {
       }
       throw new Error('sem conexão com a internet (repositório inacessível)')
     }
-  }
-
-  async #fetchRemote(branch) {
-    this.branch = branch
-    git(['fetch', '--depth', '1', 'origin', remoteBranchRefspec(branch)], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    let raw
-    try {
-      raw = git(['show', `origin/${branch}:package.json`], { stdio: ['pipe', 'pipe', 'ignore'] })
-    } catch {
-      throw new Error(`branch "${branch}" não contém package.json (canal ainda não publicado?)`)
-    }
-    const pkg = JSON.parse(raw)
-    if (!pkg.version) throw new Error('package.json remoto sem versão')
-    return { version: pkg.version, ref: `origin/${branch}` }
-  }
-
-  #compareVersions(remoteVersion) {
-    const cmp = compareSemver(remoteVersion, APP_VERSION)
-    if (cmp === 0 && !this.force) return 'up-to-date'
-    if (cmp < 0 && !this.force) {
-      process.stdout.write(
-        color.yellow(
-          `Versão remota (v${remoteVersion}) é anterior à instalada (v${APP_VERSION}). `
-        ) + color.gray('Use --force para aplicar mesmo assim.\n')
-      )
-      return 'up-to-date'
-    }
-    return 'apply'
   }
 
   #readChangelog(branch) {
@@ -297,26 +275,17 @@ export class UpdateService {
   }
 
   #applyUpdate() {
-    // Atualização não-destrutiva: tenta fast-forward; apenas com --force alinha árvore rastreada.
-    try {
-      git(['merge', '--ff-only', `origin/${this.branch}`])
-    } catch (ffError) {
-      if (!this.force) {
-        throw new Error(
-          `não foi possível avançar em fast-forward (${ffError.message}). Use --force após backup`
-        )
-      }
-      git(['checkout', `origin/${this.branch}`, '--', '.'])
-    }
+    // Nunca sobrescreve uma árvore divergente, nem com --force.
+    git(['merge', '--ff-only', `origin/${this.branch}`])
     this.applied = true
-    detail('arquivos atualizados com proteção de dados do usuário')
+    detail('arquivos atualizados por fast-forward')
   }
 
-  #installDependencies() {
+  #installDependencies(cwd) {
     step('Instalando dependências alteradas...')
     try {
-      execFileSync('npm', ['install', '--no-audit', '--no-fund'], {
-        cwd: ROOT_DIR,
+      execFileSync('npm', ['ci', '--no-audit', '--no-fund'], {
+        cwd,
         stdio: 'inherit',
       })
     } catch (error) {
@@ -334,8 +303,10 @@ export class UpdateService {
     if (pkg.version !== expectedVersion && !this.force) {
       throw new Error(`versão inesperada após atualização (${pkg.version} != ${expectedVersion})`)
     }
-    getBaileys()
-    detail('arquivos, módulos e biblioteca validados')
+    execFileSync(process.execPath, ['--check', 'index.js'], {
+      cwd: ROOT_DIR, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000,
+    })
+    detail('arquivos essenciais e sintaxe do ponto de entrada validados')
   }
 
   #runPostUpdateTests() {
@@ -345,7 +316,10 @@ export class UpdateService {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 120000,
       })
-      detail('suíte de testes pós-atualização aprovada')
+      execFileSync('npm', ['run', 'session-doctor:test', '--silent'], {
+        cwd: ROOT_DIR, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000,
+      })
+      detail('suítes do Viewer e Session Doctor aprovadas')
     } catch (error) {
       throw new Error(`testes pós-atualização falharam: ${error.message}`)
     }
@@ -357,7 +331,7 @@ export class UpdateService {
       status: 'failed',
       fromVersion: APP_VERSION,
       error: error.message,
-      rolledBack: this.applied,
+      rollbackAttempted: this.applied,
     })
     if (!this.applied) {
       process.stdout.write(color.gray('Nenhuma alteração havia sido aplicada.\n'))
@@ -365,9 +339,11 @@ export class UpdateService {
     }
     try {
       process.stdout.write(color.yellow('Restaurando estado anterior (rollback automático)...\n'))
-      git(['checkout', this.previousCommit, '--', '.'])
+      git(['reset', '--keep', this.previousCommit])
       if (this.backupEntry) restoreBackup(this.backupEntry.dir)
-      process.stdout.write(color.green('Estado anterior restaurado. Nenhum dado foi perdido.\n'))
+      for (const scope of this.changedDependencyScopes) this.#installDependencies(scope)
+      recordUpdateHistory({ status: 'rollback-completed', fromVersion: APP_VERSION })
+      process.stdout.write(color.green('Rollback do código e restauração do backup concluídos. Verifique as dependências.\n'))
     } catch (rollbackError) {
       process.stdout.write(
         color.red(`Rollback falhou: ${rollbackError.message}. `) +

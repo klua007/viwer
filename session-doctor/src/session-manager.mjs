@@ -8,13 +8,7 @@ import path from 'node:path'
 import process from 'node:process'
 
 import { Boom } from '@hapi/boom'
-import {
-  Browsers,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-  makeWASocket,
-  useMultiFileAuthState
-} from '@boruto_vk7/baileys'
+import { getBaileys, getBaileysVersion, getBundledWaVersion } from '../../src/lib/baileys.js'
 import pino from 'pino'
 import QRCode from 'qrcode'
 import qrcodeTerminal from 'qrcode-terminal'
@@ -104,13 +98,7 @@ export class SessionManager extends EventEmitter {
     this.userStopped = true
     this.startedAt = 0
     this.connectedAt = 0
-    this.libVersion = (() => {
-      try {
-        return JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules/@boruto_vk7/baileys/package.json'), 'utf8')).version
-      } catch {
-        return 'desconhecida'
-      }
-    })()
+    this.libVersion = getBaileysVersion()
 
     this.#loadHistorySync()
   }
@@ -217,9 +205,7 @@ export class SessionManager extends EventEmitter {
           removed.push(dest)
           this.log('warn', `Sessão velha movida para a lixeira: ${dest}`)
         } catch {
-          await rm(this.sessionDir, { recursive: true, force: true })
-          removed.push(this.sessionDir)
-          this.log('warn', `Não deu pra mover; pasta apagada: ${this.sessionDir}`)
+          throw new Error('Não foi possível arquivar a sessão. Nenhum apagamento de emergência foi executado.')
         }
       }
     } else {
@@ -356,6 +342,7 @@ export class SessionManager extends EventEmitter {
   }
 
   async #connect() {
+    const { default: makeWASocket, Browsers, fetchLatestBaileysVersion, useMultiFileAuthState } = getBaileys()
     this.setStatus('starting')
     this.startedAt = Date.now()
 
@@ -371,8 +358,8 @@ export class SessionManager extends EventEmitter {
         this.log('warn', `Não consegui buscar a versão do WA Web (${e?.message || e}).`)
       }
       if (!this.waVersion || this.waVersion.join('.') === KNOWN_LATEST_WA_VERSION_INFO.forkFallback.join('.')) {
-        this.waVersion = KNOWN_LATEST_WA_VERSION
-        this.log('info', `Usando a versão mais recente conhecida do WA Web: ${this.waVersion.join('.')}`)
+        this.waVersion = getBundledWaVersion() || KNOWN_LATEST_WA_VERSION
+        this.log('info', `Usando a versão de fallback do WA Web: ${this.waVersion.join('.')}`)
       }
     }
 
@@ -718,11 +705,12 @@ export class SessionManager extends EventEmitter {
       })
     }
 
-    if (Number(process.versions.node.split('.')[0]) < 20) {
+    const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number)
+    if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 19)) {
       problems.push({
         severity: 'error',
         title: `Node ${process.versions.node} incompatível`,
-        detail: 'Baileys exige Node >= 20.',
+        detail: 'O projeto exige Node >= 22.19.0.',
         fix: 'Atualize para Node.js LTS 20 ou 22.'
       })
     }

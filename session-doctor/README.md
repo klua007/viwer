@@ -3,7 +3,7 @@
 Ferramenta para **recriar a sessão do WhatsApp do zero** quando você remove o aparelho no celular
 e o bot fica "carregando e tentando puxar a sessão anterior apagada".
 
-Feita para o seu stack: **`@boruto_vk7/baileys`** (fork do Baileys v7), Node ≥ 20.
+Usa a mesma instalação de **`@lucasmod/boruto-vk7-baileys` 2.1.0** do Viewer, por meio do adaptador compartilhado. Node ≥ 22.19.0.
 
 ---
 
@@ -41,8 +41,10 @@ npm run pair -- --phone 5519999999999
 ## 🚀 Rodando
 
 ```bash
-npm install
-npm start          # painel web em http://localhost:3000
+# A partir da raiz do repositório:
+npm ci
+npm ci --prefix session-doctor
+npm start --prefix session-doctor   # painel web em http://localhost:3000
 ```
 
 No painel você tem:
@@ -71,10 +73,10 @@ npm run pair   -- --phone 5519999999999     # recria usando código de pareament
 | Var | Padrão | Uso |
 | --- | --- | --- |
 | `SESSION_DIR` | `./session` | Pasta do `useMultiFileAuthState` (aponte para a do seu bot!) |
-| `PORT` / `HOST` | `3000` / `0.0.0.0` | Servidor web |
+| `PORT` / `HOST` | `3000` / `127.0.0.1` | Servidor web |
 | `WA_PHONE` | — | Número para código de pareamento (só dígitos, com DDI) |
 | `WA_VERSION` | auto | Trava a versão do WhatsApp Web, ex.: `2.3000.1048579041` |
-| `AUTO_WIPE_ON_LOGOUT` | `true` | Ao tomar `401`, apaga as creds e volta pro QR sozinho |
+| `AUTO_WIPE_ON_LOGOUT` | `false` | Redefinição automática desativada por padrão |
 | `MAX_RECONNECT` | `15` | Tentativas de reconexão automática |
 | `QR_TIMEOUT` | `45000` | Vida útil de cada QR (ms) |
 | `BAILEYS_LOG` | `silent` | `silent` \| `info` \| `debug` |
@@ -109,7 +111,7 @@ em vez de reconectar com creds mortas, **apaga e re-pareia**.
 
 ```js
 import { makeWASocket, useMultiFileAuthState, DisconnectReason,
-         fetchLatestBaileysVersion, Browsers } from '@boruto_vk7/baileys'
+         fetchLatestBaileysVersion, Browsers } from '@lucasmod/boruto-vk7-baileys/baileys/lib/index.js'
 import { Boom } from '@hapi/boom'
 import { rm } from 'node:fs/promises'
 
@@ -182,7 +184,7 @@ start(false)
 
 | Item | Situação em 27/09/2026 |
 | --- | --- |
-| `@boruto_vk7/baileys` no npm | **`1.0.28-rc14-eduh.0`** (`latest`, publicado em 16/08/2026) — é o que este repo instala |
+| `@boruto_vk7/baileys` no npm | **`1.0.28-rc14-eduh.0`** (`latest`, publicado em 16/08/2026) — referência histórica, não instalado pelo projeto atualmente |
 | Repo do fork | `github.com/borutovk7/baileys` → redireciona para **`eduhdev021/Baileys`** (branch único: `main`, último push 01/08/2026) |
 | Upstream oficial | `WhiskeySockets/Baileys` — `master` em 04/08/2026, `develop` em 05/08/2026 |
 | **Branch mais recente do upstream** | **`update-version/stable`** — commit de **hoje, 27/09/2026 00:53 UTC**: `chore: update WhatsApp Web version` |
@@ -224,7 +226,7 @@ const sock = makeWASocket({ version: [2, 3000, 1048579041], /* ... */ })
 5. [ ] **Só um processo?** `pm2 list`, `ps aux | grep node`. Duplicado = `440`.
 6. [ ] **Rede liberada?** `curl -v https://web.whatsapp.com` precisa completar o TLS. Sem isso, zero QR.
 7. [ ] **Node ≥ 20** (`node -v`).
-8. [ ] **Lib atualizada?** `npm i @boruto_vk7/baileys@latest` e version do WA Web recente (411/405 costumam ser isso).
+8. [ ] **Lib atualizada?** `npm ci na raiz do projeto` e version do WA Web recente (411/405 costumam ser isso).
 9. [ ] **Não escaneou rápido demais?** O QR expira em ~20–60 s; o Baileys renova, mas cada renovação encurta o tempo.
 10. [ ] **Celular**: WhatsApp → Aparelhos conectados → **Conectar aparelho** (não "Conectar com número" se for usar QR).
 

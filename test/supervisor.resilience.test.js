@@ -137,6 +137,8 @@ test('Resiliência 7: classificação de falhas permanentes vs transitórias e o
   assert.equal(classifyFailure({ exitCode: EXIT_CODES.SESSION_INVALID }).category, FailureCategory.SESSION_INVALID)
   assert.equal(classifyFailure({ exitCode: EXIT_CODES.SESSION_INVALID }).permanent, true)
   assert.equal(classifyFailure({ exitCode: EXIT_CODES.CONFIG_ERROR }).category, FailureCategory.CONFIG_ERROR)
+  assert.equal(classifyFailure({ exitCode: EXIT_CODES.DUPLICATE_INSTANCE }).category, FailureCategory.DUPLICATE_INSTANCE)
+  assert.equal(classifyFailure({ exitCode: EXIT_CODES.DUPLICATE_INSTANCE }).permanent, true)
   assert.equal(classifyFailure({ exitCode: EXIT_CODES.DEPENDENCY_ERROR }).category, FailureCategory.DEPENDENCY_ERROR)
   assert.equal(classifyFailure({ signal: 'SIGKILL' }).category, FailureCategory.SYSTEM_SIGNAL)
   assert.equal(classifyFailure({ signal: 'SIGKILL' }).permanent, false)
@@ -453,6 +455,28 @@ test('Resiliência 18: Watchdog detecta processo travado (heartbeat expirado / e
     assert.equal(recovered, true)
     const history = readRecoveryHistory(path.join(runtimeDir, 'recovery-history.json'), 5)
     assert.equal(history[0].category, FailureCategory.EVENT_LOOP_BLOCKED)
+  } finally {
+    await sup.stop('test-cleanup')
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Supervisor mantém timer de backoff referenciado quando o filho encerra', async () => {
+  const dir = makeTempDir()
+  const script = path.join(dir, 'crash.mjs')
+  fs.writeFileSync(script, 'process.exit(1)')
+  const sup = new Supervisor({
+    config: makeTestConfig({ baseRestartDelayMs: 2000, watchdogEnabled: false }),
+    entryScript: script,
+    entryArgs: [],
+    runtimeDir: path.join(dir, 'runtime'),
+    logsDir: path.join(dir, 'logs'),
+    consoleOutput: false,
+  })
+  try {
+    await sup.start()
+    assert.equal(await waitFor(() => sup.state === 'BACKOFF_WAIT'), true)
+    assert.equal(sup.restartTimer.hasRef(), true)
   } finally {
     await sup.stop('test-cleanup')
     fs.rmSync(dir, { recursive: true, force: true })

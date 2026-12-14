@@ -116,6 +116,27 @@ test('servidor protege rotas contra acesso sem token, CSRF e respeita diagnoseOn
     })
     assert.equal(badOrigin.status, 403)
 
+    // Corpos inválidos de clientes não autenticados não chegam ao parser.
+    const unauthBody = await fetch(`${baseUrl}/api/wipe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{broken'
+    })
+    assert.equal(unauthBody.status, 401)
+
+    // O painel não aceita compressão de requisições, mesmo com token.
+    const compressed = await fetch(`${baseUrl}/api/wipe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Encoding': 'gzip',
+        'X-Doctor-Token': token,
+        'X-CSRF-Token': '1'
+      },
+      body: '{}'
+    })
+    assert.equal(compressed.status, 415)
+
     // 5. POST sem confirm: true -> 400
     const noConfirm = await fetch(`${baseUrl}/api/wipe`, {
       method: 'POST',
@@ -151,4 +172,31 @@ test('servidor protege rotas contra acesso sem token, CSRF e respeita diagnoseOn
   } finally {
     await new Promise((r) => diagServer.close(r))
   }
+})
+
+test('falha ao arquivar sessão não permite exclusão de emergência', async () => {
+  const dirs = makeTempDirs()
+  try {
+    fs.mkdirSync(dirs.sessionDir, { recursive: true })
+    const creds = path.join(dirs.sessionDir, 'creds.json')
+    fs.writeFileSync(creds, '{}')
+    // Destino dentro da própria sessão: rename deve falhar.
+    const mgr = new SessionManager({ ...dirs, trashDir: path.join(dirs.sessionDir, 'trash'), logLevel: 'silent' })
+    await assert.rejects(() => mgr.wipe({ confirm: true }), /Não foi possível arquivar/)
+    assert.equal(fs.existsSync(creds), true)
+  } finally {
+    fs.rmSync(dirs.base, { recursive: true, force: true })
+  }
+})
+
+
+test('Session Doctor usa a biblioteca compartilhada do Viewer', async () => {
+  const { BAILEYS_PACKAGE, getBaileys, getBaileysVersion } = await import('../../src/lib/baileys.js')
+  assert.equal(BAILEYS_PACKAGE, '@lucasmod/boruto-vk7-baileys')
+  assert.equal(getBaileysVersion(), '2.1.0')
+  const api = getBaileys()
+  for (const fn of ['default', 'fetchLatestBaileysVersion', 'useMultiFileAuthState']) {
+    assert.equal(typeof api[fn], 'function', fn)
+  }
+  assert.equal(typeof api.Browsers.ubuntu, 'function')
 })

@@ -14,14 +14,15 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ROOT_DIR, APP_VERSION, NODE_VERSION, RELEASE_CHANNELS } from '../constants.js'
+import { ROOT_DIR, APP_VERSION, NODE_VERSION } from '../constants.js'
 import { getBaileysVersion, getBaileys } from '../lib/baileys.js'
 import { compareSemver } from '../utils/semver.js'
 import { diskSpace, cleanupTempFiles, restrictPermissionsSync } from '../utils/fs.js'
 import { defaults, CONFIG_FILE_NAME, CONFIG_SAMPLE_NAME } from '../config/defaults.js'
 import { mergeConfig, detectUnknownKeys } from '../config/Config.js'
 import { formatBytes } from '../utils/text.js'
-import { gitExecOptions, isGitAuthError, remoteBranchRefspec } from '../utils/git.js'
+import { gitExecOptions, isGitAuthError } from '../utils/git.js'
+import { getReleaseChannel, resolveRelease } from '../updater/release.js'
 import { diagnoseStorage } from '../viewer/storage.js'
 
 export const Severity = Object.freeze({
@@ -141,7 +142,7 @@ export class DoctorService {
   }
 
   async #checkNode() {
-    const cmp = compareSemver(NODE_VERSION, '20.0.0')
+    const cmp = compareSemver(NODE_VERSION, '22.19.0')
     if (cmp >= 0) {
       this.#add(new CheckResult(Severity.OK, 'Node.js', `v${NODE_VERSION}`))
     } else {
@@ -149,8 +150,8 @@ export class DoctorService {
         new CheckResult(
           Severity.CRITICAL,
           'Node.js',
-          `v${NODE_VERSION} (mínimo: v20 LTS)`,
-          'Instale o Node.js LTS 20+: https://nodejs.org'
+          `v${NODE_VERSION} (mínimo: v22.19.0)`,
+          'Instale o Node.js LTS 22.19+ ou 24: https://nodejs.org'
         )
       )
     }
@@ -545,55 +546,27 @@ export class DoctorService {
   }
 
   async #checkUpdates() {
-    const channel = RELEASE_CHANNELS.stable
     const { execFileSync } = await import('node:child_process')
-
     try {
-      execFileSync(
-        'git',
-        ['fetch', '--depth', '1', 'origin', remoteBranchRefspec(channel.branch)],
-        gitExecOptions({ cwd: ROOT_DIR, timeout: 10000 })
+      const file = path.join(ROOT_DIR, CONFIG_FILE_NAME)
+      const raw = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
+      const channel = getReleaseChannel(raw?.update?.channel ?? 'stable')
+      const remote = resolveRelease(channel, (args) =>
+        execFileSync('git', args, gitExecOptions({ cwd: ROOT_DIR, timeout: 120000 }))
       )
+      const pending = compareSemver(remote.version, APP_VERSION) > 0
+      this.#add(new CheckResult(
+        pending ? Severity.WARNING : Severity.OK,
+        'Atualização',
+        pending ? `v${remote.version} disponível (${remote.branch})` : `sem versão superior (${remote.branch})`,
+        pending ? 'Execute: ./update.sh --dry-run' : ''
+      ))
     } catch (error) {
-      const auth = isGitAuthError(error)
-      this.#add(
-        new CheckResult(
-          Severity.WARNING,
-          'Atualização',
-          auth ? 'não verificada (sem acesso ao repositório)' : 'não verificada (offline ou sem git)',
-          auth ? 'Autentique o git ou confira update.repoOwner/repoName' : ''
-        )
-      )
-      return
-    }
-
-    try {
-      const raw = execFileSync(
-        'git',
-        ['show', `origin/${channel.branch}:package.json`],
-        gitExecOptions({ cwd: ROOT_DIR, stdio: ['ignore', 'pipe', 'ignore'] })
-      )
-      const remote = JSON.parse(raw).version
-      if (remote && compareSemver(remote, APP_VERSION) > 0) {
-        this.#add(
-          new CheckResult(
-            Severity.WARNING,
-            'Atualização',
-            `v${remote} disponível (instalada: v${APP_VERSION})`,
-            'Execute: ./update.sh'
-          )
-        )
-      } else {
-        this.#add(new CheckResult(Severity.OK, 'Atualização', 'sem atualizações pendentes'))
-      }
-    } catch {
-      this.#add(
-        new CheckResult(
-          Severity.WARNING,
-          'Atualização',
-          `branch "${channel.branch}" não publica package.json`
-        )
-      )
+      this.#add(new CheckResult(
+        Severity.WARNING, 'Atualização',
+        isGitAuthError(error) ? 'não verificada (sem acesso ao repositório)' : 'não verificada (canal indisponível, configuração inválida ou falha de rede)',
+        'Confira o canal configurado e a autenticação Git.'
+      ))
     }
   }
 

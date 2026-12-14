@@ -40,8 +40,9 @@ export function existingProtected(root = ROOT_DIR) {
 export function createBackup({ backupDir, toVersion = APP_VERSION }) {
   const when = new Date()
   const name = `${compactTimestamp(when)}-v${toVersion}`
-  const dir = path.join(backupDir, name)
-  ensureDirSync(dir)
+  ensureDirSync(backupDir)
+  const dir = fs.mkdtempSync(path.join(backupDir, `${name}-`))
+  if (process.platform !== 'win32') fs.chmodSync(dir, 0o700)
 
   const items = []
   for (const item of existingProtected()) {
@@ -60,7 +61,7 @@ export function createBackup({ backupDir, toVersion = APP_VERSION }) {
     origin: 'viewer-update',
     items,
   }
-  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 2))
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 2), { mode: 0o600 })
   return { dir, items }
 }
 
@@ -101,6 +102,9 @@ export function restoreBackup(backupDirEntry) {
   }
   const items = Array.isArray(meta?.items) && meta.items.length > 0 ? meta.items : BACKUP_TARGETS
 
+  if (items.some((item) => !BACKUP_TARGETS.includes(item))) {
+    throw new Error('Backup inválido: caminho fora da lista de dados permitidos.')
+  }
   for (const item of items) {
     const source = path.join(backupDirEntry, item)
     if (!fs.existsSync(source)) continue
@@ -116,8 +120,12 @@ export function restoreBackup(backupDirEntry) {
  * @param {number} keep Quantidade de backups a manter.
  */
 export function pruneBackups(backupDir, keep) {
-  const backups = listBackups(backupDir)
-  for (const old of backups.slice(Math.max(0, keep))) {
+  if (!Number.isSafeInteger(keep) || keep < 1) return
+  const backups = listBackups(backupDir).filter((entry) =>
+    entry.meta?.origin === 'viewer-update' && Array.isArray(entry.meta.items) &&
+    entry.meta.items.every((item) => BACKUP_TARGETS.includes(item))
+  )
+  for (const old of backups.slice(keep)) {
     fs.rmSync(old.dir, { recursive: true, force: true })
   }
 }
