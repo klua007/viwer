@@ -40,7 +40,7 @@ function deepMerge(base, user, prefix, onIssue) {
   const out = {}
   for (const [key, defaultVal] of Object.entries(base)) {
     const fullPath = prefix ? `${prefix}.${key}` : key
-    const userVal = isPlainObject(user) ? user[key] : undefined
+    const userVal = isPlainObject(user) && Object.hasOwn(user, key) ? user[key] : undefined
 
     if (userVal === undefined) {
       onIssue(fullPath, 'ausente')
@@ -70,7 +70,7 @@ export function detectUnknownKeys(base, user, prefix = '', out = []) {
   if (!isPlainObject(user) || !isPlainObject(base)) return out
   for (const [key, val] of Object.entries(user)) {
     const fullPath = prefix ? `${prefix}.${key}` : key
-    if (!(key in base)) {
+    if (!Object.hasOwn(base, key)) {
       out.push(fullPath)
     } else if (isPlainObject(base[key]) && isPlainObject(val)) {
       detectUnknownKeys(base[key], val, fullPath, out)
@@ -145,6 +145,10 @@ export function normalizeLegacyValues(values, onWarn = () => {}) {
         `(atualize ${CONFIG_FILE_NAME} para silenciar)`
     )
   }
+  if (values?.connection && !['qr', 'pairing'].includes(values.connection.authMode)) {
+    values.connection.authMode = defaults.connection.authMode
+    onWarn('config.connection.authMode inválido → usando pairing')
+  }
   validateSupervisorConfig(values, onWarn)
   return values
 }
@@ -161,7 +165,8 @@ export class Config {
   get(keyPath) {
     let node = this.values
     for (const part of String(keyPath).split('.')) {
-      node = node?.[part]
+      if (node == null || !Object.hasOwn(node, part)) return undefined
+      node = node[part]
     }
     return node
   }
@@ -169,11 +174,14 @@ export class Config {
   /** Define uma chave por caminho pontuado (ex.: `viewer.theme`). */
   set(keyPath, value) {
     const parts = String(keyPath).split('.')
+    if (parts.some((part) => !part || ['__proto__', 'constructor', 'prototype'].includes(part))) {
+      return false
+    }
     const last = parts.pop()
     if (!last) return false
     let node = this.values
     for (const part of parts) {
-      if (!isPlainObject(node[part])) node[part] = {}
+      if (!Object.hasOwn(node, part) || !isPlainObject(node[part])) node[part] = {}
       node = node[part]
     }
     node[last] = value
@@ -183,7 +191,7 @@ export class Config {
   /** Aplica um perfil operacional (`low-resource`, `balanced`, `performance`, `debug`). */
   applyProfile(profileName) {
     const key = String(profileName || '').toLowerCase().trim()
-    const profile = CONFIG_PROFILES[key]
+    const profile = Object.hasOwn(CONFIG_PROFILES, key) ? CONFIG_PROFILES[key] : null
     if (!profile) {
       throw new Error(`perfil inválido "${profileName}". Opções: ${Object.keys(CONFIG_PROFILES).join(', ')}`)
     }

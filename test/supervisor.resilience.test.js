@@ -137,6 +137,8 @@ test('Resiliência 7: classificação de falhas permanentes vs transitórias e o
   assert.equal(classifyFailure({ exitCode: EXIT_CODES.SESSION_INVALID }).category, FailureCategory.SESSION_INVALID)
   assert.equal(classifyFailure({ exitCode: EXIT_CODES.SESSION_INVALID }).permanent, true)
   assert.equal(classifyFailure({ exitCode: EXIT_CODES.CONFIG_ERROR }).category, FailureCategory.CONFIG_ERROR)
+  assert.equal(classifyFailure({ exitCode: EXIT_CODES.DUPLICATE_INSTANCE }).category, FailureCategory.DUPLICATE_INSTANCE)
+  assert.equal(classifyFailure({ exitCode: EXIT_CODES.DUPLICATE_INSTANCE }).permanent, true)
   assert.equal(classifyFailure({ exitCode: EXIT_CODES.DEPENDENCY_ERROR }).category, FailureCategory.DEPENDENCY_ERROR)
   assert.equal(classifyFailure({ signal: 'SIGKILL' }).category, FailureCategory.SYSTEM_SIGNAL)
   assert.equal(classifyFailure({ signal: 'SIGKILL' }).permanent, false)

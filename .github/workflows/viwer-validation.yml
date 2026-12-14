@@ -27,4 +27,7 @@ jobs:
       - run: npm run lint
       - run: npm run session-doctor:test
       - run: npm audit
-      - run: npm audit --prefix session-doctor
+      - name: Audit Session Doctor independently
+        if: always()
+        run: npm audit --prefix session-doctor
+

@@ -17,6 +17,7 @@ export const FailureCategory = Object.freeze({
   FATAL_ERROR: 'FATAL_ERROR',
   DEPENDENCY_ERROR: 'DEPENDENCY_ERROR',
   CONFIG_ERROR: 'CONFIG_ERROR',
+  DUPLICATE_INSTANCE: 'DUPLICATE_INSTANCE',
   SESSION_INVALID: 'SESSION_INVALID',
   MANUAL_STOP: 'MANUAL_STOP',
   SYSTEM_SIGNAL: 'SYSTEM_SIGNAL',
@@ -28,6 +29,7 @@ const PERMANENT_CATEGORIES = new Set([
   FailureCategory.DEPENDENCY_ERROR,
   FailureCategory.CONFIG_ERROR,
   FailureCategory.MANUAL_STOP,
+  FailureCategory.DUPLICATE_INSTANCE,
 ])
 
 export function isPermanentFailure(category) {
@@ -59,6 +61,13 @@ export function classifyFailure({
     return {
       category: FailureCategory.SESSION_INVALID,
       summary: 'sessão do WhatsApp invalidada — novo pareamento autorizado é necessário',
+      permanent: true,
+    }
+  }
+  if (exitCode === EXIT_CODES.DUPLICATE_INSTANCE) {
+    return {
+      category: FailureCategory.DUPLICATE_INSTANCE,
+      summary: 'outra instância ativa — encerre-a antes de iniciar o Supervisor',
       permanent: true,
     }
   }

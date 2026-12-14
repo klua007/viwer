@@ -23,3 +23,6 @@ Decisão: não substituir dependências de conexão sem gerar lockfiles reproduz
 
 ## Entrega incremental
 Este PR corrige a seleção de canais, valida a origem Git, impede sobrescrita de histórico divergente e exclusão emergencial de sessão, inclui authMode na configuração e adiciona testes de regressão. Não é uma versão 3.0.0 concluída. Pare o Supervisor e o Viewer antes de atualizar. Use ./update.sh --dry-run. Se a validação falhar, confira o estado do Git e reinstale dependências com npm ci. Não publique main antes de validar o PR.
+
+## Resultado de CI da etapa 1 (14/12/2026)
+Execução [49325934061](https://github.com/klua007/viwer/actions/runs/49325934061), commit e249f93: npm ci, config:check, testes, lint e Session Doctor passaram em Node 22 e 24. O npm audit da raiz falhou com 20 vulnerabilidades (12 moderadas, 6 altas, 2 críticas). O audit separado do Doctor foi pulado nessa execução; o workflow foi ajustado para executá-lo independentemente. O fork atual traz dependências transitivas afetadas (incluindo protobufjs e ws); não suprimir auditorias ou forçar atualizações incompatíveis. A release permanece bloqueada até tratamento e nova validação.
