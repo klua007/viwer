@@ -31,3 +31,37 @@ jobs:
         if: always()
         run: npm audit --prefix session-doctor
 
+
+  dependency-candidates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Resolve compatible security updates without executing package scripts
+        shell: bash
+        run: |
+          for dir in . session-doctor; do
+            (
+              cd "$dir"
+              cp package-lock.json /tmp/viwer-before-$(basename "$PWD").json
+              npm audit fix --package-lock-only --ignore-scripts --no-fund || true
+              npm update cross-spawn follow-redirects ws --package-lock-only --ignore-scripts --no-audit --no-fund
+              node --input-type=module -e '
+                import fs from "node:fs";
+                import path from "node:path";
+                const before = JSON.parse(fs.readFileSync("/tmp/viwer-before-"+path.basename(process.cwd())+".json"));
+                const after = JSON.parse(fs.readFileSync("package-lock.json"));
+                for (const key of new Set([...Object.keys(before.packages), ...Object.keys(after.packages)])) {
+                  const entry = after.packages[key] ?? null;
+                  if (JSON.stringify(before.packages[key] ?? null) !== JSON.stringify(entry))
+                    console.log("LOCK_DELTA "+JSON.stringify({dir:path.basename(process.cwd()),key,entry}));
+                }
+              '
+              npm audit --package-lock-only || true
+            )
+          done
