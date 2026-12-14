@@ -142,7 +142,7 @@ export class DoctorService {
   }
 
   async #checkNode() {
-    const cmp = compareSemver(NODE_VERSION, '20.0.0')
+    const cmp = compareSemver(NODE_VERSION, '22.19.0')
     if (cmp >= 0) {
       this.#add(new CheckResult(Severity.OK, 'Node.js', `v${NODE_VERSION}`))
     } else {
@@ -150,8 +150,8 @@ export class DoctorService {
         new CheckResult(
           Severity.CRITICAL,
           'Node.js',
-          `v${NODE_VERSION} (mínimo: v20 LTS)`,
-          'Instale o Node.js LTS 20+: https://nodejs.org'
+          `v${NODE_VERSION} (mínimo: v22.19.0)`,
+          'Instale o Node.js LTS 22.19+ ou 24: https://nodejs.org'
         )
       )
     }

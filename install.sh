@@ -8,15 +8,14 @@ cd "$(dirname "$0")"
 
 echo "[VIEWER] Verificando ambiente..."
 if ! command -v node >/dev/null 2>&1; then
-  echo "[VIEWER] Erro: Node.js não encontrado. Instale o Node.js LTS 20+."
+  echo "[VIEWER] Erro: Node.js não encontrado. Instale o Node.js LTS 22.19+ ou 24."
   echo "  • Termux: pkg install nodejs-lts git"
   echo "  • Linux : https://nodejs.org/"
   exit 1
 fi
 
-NODE_MAJOR=$(node -e "process.stdout.write(String(process.versions.node.split('.')[0]))")
-if [ "$NODE_MAJOR" -lt 20 ]; then
-  echo "[VIEWER] Erro: Node.js v$NODE_MAJOR detectado. Versão mínima exigida: v20."
+if ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1)'; then
+  echo "[VIEWER] Erro: Node.js $(node -v) detectado. Versão mínima exigida: v22.19.0."
   exit 1
 fi
 

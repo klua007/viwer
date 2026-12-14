@@ -7,7 +7,7 @@
   "main": "index.js",
   "license": "MIT",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "start": "node index.js",
@@ -52,6 +52,7 @@
     "@typescript-eslint/typescript-estree": {
       "minimatch": "11.0.13"
     },
-    "css-what": "8.1.0"
+    "css-what": "8.1.0",
+    "link-preview-js": "6.0.1"
   }
 }

@@ -45,7 +45,7 @@ reenviados como documento, sem perda do arquivo).
 
 ## Requisitos
 
-- **Node.js LTS 20+** (recomendado: 22 LTS)
+- **Node.js 22.19.0 ou superior** (recomendado: LTS 22 atualizado ou 24)
 - **npm**
 - **git** (necessário para o sistema oficial de atualização)
 - Android/Termux, Linux ou similar
