@@ -139,3 +139,16 @@ test('box e progressBar suportam fallback ASCII quando VIEWER_ASCII=1', async ()
   assert.equal(progressBar(0.5, 4, { ascii: true }), '##--')
 })
 
+
+test('dashboard desativado não registra listeners nem timers', () => {
+  const stubs = makeStubs()
+  const originalGet = stubs.config.get
+  stubs.config.get = (key) => key === 'dashboard.enabled' ? false : originalGet(key)
+  const dashboard = new Dashboard(stubs)
+  dashboard.start()
+  dashboard.start()
+  assert.equal(dashboard.handlers.length, 0)
+  assert.equal(dashboard.timer, null)
+  assert.equal(dashboard.diskTimer, null)
+  dashboard.stop()
+})

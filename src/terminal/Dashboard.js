@@ -98,6 +98,7 @@ export class Dashboard {
   }
 
   start() {
+    if (this.running || !this.#canRender()) return
     this.handlers.push([
       EVENTS.LOG_ENTRY,
       bus.safeOn(EVENTS.LOG_ENTRY, (entry) => {
@@ -132,8 +133,6 @@ export class Dashboard {
         this.setTheme(theme)
       }),
     ])
-
-    if (!this.#canRender()) return
 
     for (const entry of getRecentEntries(this.maxLogLines)) this.pushLog(entry)
 

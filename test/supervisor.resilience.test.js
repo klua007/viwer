@@ -460,3 +460,25 @@ test('Resiliência 18: Watchdog detecta processo travado (heartbeat expirado / e
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('Supervisor mantém timer de backoff referenciado quando o filho encerra', async () => {
+  const dir = makeTempDir()
+  const script = path.join(dir, 'crash.mjs')
+  fs.writeFileSync(script, 'process.exit(1)')
+  const sup = new Supervisor({
+    config: makeTestConfig({ baseRestartDelayMs: 2000, watchdogEnabled: false }),
+    entryScript: script,
+    entryArgs: [],
+    runtimeDir: path.join(dir, 'runtime'),
+    logsDir: path.join(dir, 'logs'),
+    consoleOutput: false,
+  })
+  try {
+    await sup.start()
+    assert.equal(await waitFor(() => sup.state === 'BACKOFF_WAIT'), true)
+    assert.equal(sup.restartTimer.hasRef(), true)
+  } finally {
+    await sup.stop('test-cleanup')
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

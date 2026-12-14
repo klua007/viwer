@@ -1,5 +1,6 @@
 import { RELEASE_CHANNELS } from '../constants.js'
 import { remoteBranchRefspec } from '../utils/git.js'
+import { compareSemver } from '../utils/semver.js'
 
 /** Resolve apenas canais conhecidos; não usa refs locais obsoletos. */
 export function getReleaseChannel(name = 'stable') {
@@ -31,4 +32,26 @@ export function resolveRelease(channel, git) {
     return { branch, ref, version: pkg.version }
   }
   throw new Error('Nenhuma branch publicada contém package.json.')
+}
+
+/** Considera hotfixes sem alteração de versão apenas quando o remoto é descendente. */
+export function decideReleaseUpdate({ installedVersion, remoteVersion, force = false, currentCommit, remoteRef, git }) {
+  const cmp = compareSemver(remoteVersion, installedVersion)
+  if (cmp < 0 && !force) return 'up-to-date'
+  const remoteCommit = String(git(['rev-parse', remoteRef])).trim()
+  if (remoteCommit === currentCommit) return 'up-to-date'
+  if (cmp !== 0 || force) return 'apply'
+  try {
+    git(['merge-base', '--is-ancestor', currentCommit, remoteCommit])
+    return 'apply'
+  } catch (error) {
+    if (error.status !== 1) throw error
+  }
+  try {
+    git(['merge-base', '--is-ancestor', remoteCommit, currentCommit])
+    return 'up-to-date'
+  } catch (error) {
+    if (error.status !== 1) throw error
+    throw new Error('Histórico divergente; atualização automática recusada.')
+  }
 }

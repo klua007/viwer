@@ -150,6 +150,7 @@ export class Supervisor {
     this.restartTimer = null
     this.wakeLockHeld = false
     this.permanentStopReason = null
+    this.lastHealthNotice = null
   }
 
   log(level, message) {
@@ -204,6 +205,7 @@ export class Supervisor {
       /* ignora */
     }
     this.lastHeartbeat = null
+    this.lastHealthNotice = null
     this.lastStderrLines = []
     this.childStartedAt = Date.now()
     this.restartingChild = false
@@ -239,7 +241,7 @@ export class Supervisor {
     })
 
     child.on('message', (msg) => {
-      if (msg?.type === 'heartbeat' && msg.data) {
+      if (this.child === child && msg?.type === 'heartbeat' && msg.data?.pid === child.pid) {
         this.lastHeartbeat = msg.data
         this.#checkStabilityReset()
         this.#persistStatus()
@@ -286,7 +288,7 @@ export class Supervisor {
     const graceMs = Math.max(1500, this.supCfg.heartbeatIntervalMs ?? 10000) * 2
     const fileHb = readHeartbeatFile(this.heartbeatFile)
     const hb =
-      fileHb && (!this.lastHeartbeat || fileHb.ts >= this.lastHeartbeat.ts)
+      fileHb?.pid === this.child.pid && (!this.lastHeartbeat || fileHb.ts >= this.lastHeartbeat.ts)
         ? fileHb
         : this.lastHeartbeat
 
@@ -298,22 +300,34 @@ export class Supervisor {
     const health = evaluateHealth(hb, this.supCfg, now)
     this.lastHealth = health
 
+    const notice = `${health.status}:${health.category ?? ''}:${health.reasons.join('; ')}`
+    const changed = notice !== this.lastHealthNotice
+    this.lastHealthNotice = notice
+
     if (health.status === HealthState.HEALTHY) {
-      this.#persistStatus()
+      if (this.state === 'PAUSED_PERMANENT_ERROR') {
+        this.state = 'RUNNING'
+        this.permanentStopReason = null
+      }
+      if (changed) this.#persistStatus()
       return
     }
 
     if (health.permanentFailure) {
       this.permanentStopReason = health.reasons.join('; ')
       this.state = 'PAUSED_PERMANENT_ERROR'
-      this.log('error', `falha permanente detectada: ${this.permanentStopReason}. Reinício automático pausado.`)
-      this.#persistStatus()
+      if (changed) {
+        this.log('error', `falha permanente detectada: ${this.permanentStopReason}. Reinício automático pausado.`)
+        this.#persistStatus()
+      }
       return
     }
 
     if (health.status === HealthState.DEGRADED) {
-      this.log('warn', health.reasons.join('; '))
-      this.#persistStatus()
+      if (changed) {
+        this.log('warn', health.reasons.join('; '))
+        this.#persistStatus()
+      }
       return
     }
 
@@ -460,7 +474,7 @@ export class Supervisor {
         void this.#spawnChild()
       }
     }, delayMs)
-    this.restartTimer.unref()
+    // O timer precisa manter o supervisor vivo quando não há processo filho.
   }
 
   #acquireWakeLockIfEnabled() {

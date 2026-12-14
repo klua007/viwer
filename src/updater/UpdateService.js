@@ -19,18 +19,17 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { ROOT_DIR, APP_VERSION } from '../constants.js'
-import { compareSemver } from '../utils/semver.js'
 import { divider, color } from '../utils/text.js'
 import { createBackup, restoreBackup, pruneBackups, isProtectedPath } from './backup.js'
 import { runMigrations } from './migrations.js'
 import { loadConfig } from '../config/Config.js'
-import { getBaileys } from '../lib/baileys.js'
 import { gitExecOptions, isGitAuthError } from '../utils/git.js'
 
-import { getReleaseChannel, resolveRelease } from './release.js'
+import { getReleaseChannel, resolveRelease, decideReleaseUpdate } from './release.js'
 
 const WIDTH = 62
 const DEPENDENCY_FILES = new Set(['package.json', 'package-lock.json', '.npmrc'])
+const DOCTOR_DEPENDENCY_FILES = new Set([...DEPENDENCY_FILES].map((file) => `session-doctor/${file}`))
 const CRITICAL_FILES = ['index.js', 'package.json', 'src/bootstrap.js', 'src/constants.js']
 const HISTORY_FILE = path.join(ROOT_DIR, 'data', 'update-history.json')
 
@@ -94,6 +93,7 @@ export class UpdateService {
     this.backupEntry = null
     this.config = null
     this.applied = false
+    this.changedDependencyScopes = []
     this.branch = 'main'
   }
 
@@ -118,7 +118,7 @@ export class UpdateService {
       detail(`disponível: v${remote.version} (${channel.label})`)
 
       step('Comparando arquivos e changelog...')
-      const decision = this.#compareVersions(remote.version)
+      const decision = decideReleaseUpdate({ installedVersion: APP_VERSION, remoteVersion: remote.version, force: this.force, currentCommit: this.previousCommit, remoteRef: remote.ref, git })
       if (decision === 'up-to-date') {
         process.stdout.write(`\n${color.green('O Viewer já está atualizado.')}\n`)
         return 0
@@ -151,8 +151,9 @@ export class UpdateService {
 
       step('Aplicando atualização incremental...')
       this.#applyUpdate(changes)
-      const depsChanged = changes.some((file) => DEPENDENCY_FILES.has(file))
-      if (depsChanged) this.#installDependencies()
+      if (changes.some((file) => DEPENDENCY_FILES.has(file))) this.changedDependencyScopes.push(ROOT_DIR)
+      if (changes.some((file) => DOCTOR_DEPENDENCY_FILES.has(file))) this.changedDependencyScopes.push(path.join(ROOT_DIR, 'session-doctor'))
+      for (const scope of this.changedDependencyScopes) this.#installDependencies(scope)
 
       step('Executando migrações...')
       const executed = runMigrations({
@@ -253,20 +254,6 @@ export class UpdateService {
     }
   }
 
-  #compareVersions(remoteVersion) {
-    const cmp = compareSemver(remoteVersion, APP_VERSION)
-    if (cmp === 0 && !this.force) return 'up-to-date'
-    if (cmp < 0 && !this.force) {
-      process.stdout.write(
-        color.yellow(
-          `Versão remota (v${remoteVersion}) é anterior à instalada (v${APP_VERSION}). `
-        ) + color.gray('Use --force para aplicar mesmo assim.\n')
-      )
-      return 'up-to-date'
-    }
-    return 'apply'
-  }
-
   #readChangelog(branch) {
     try {
       const out = git(['log', '--oneline', '-n', '10', `HEAD..origin/${branch}`])
@@ -294,11 +281,11 @@ export class UpdateService {
     detail('arquivos atualizados por fast-forward')
   }
 
-  #installDependencies() {
+  #installDependencies(cwd) {
     step('Instalando dependências alteradas...')
     try {
       execFileSync('npm', ['ci', '--no-audit', '--no-fund'], {
-        cwd: ROOT_DIR,
+        cwd,
         stdio: 'inherit',
       })
     } catch (error) {
@@ -316,8 +303,10 @@ export class UpdateService {
     if (pkg.version !== expectedVersion && !this.force) {
       throw new Error(`versão inesperada após atualização (${pkg.version} != ${expectedVersion})`)
     }
-    getBaileys()
-    detail('arquivos, módulos e biblioteca validados')
+    execFileSync(process.execPath, ['--check', 'index.js'], {
+      cwd: ROOT_DIR, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000,
+    })
+    detail('arquivos essenciais e sintaxe do ponto de entrada validados')
   }
 
   #runPostUpdateTests() {
@@ -327,7 +316,10 @@ export class UpdateService {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 120000,
       })
-      detail('suíte de testes pós-atualização aprovada')
+      execFileSync('npm', ['run', 'session-doctor:test', '--silent'], {
+        cwd: ROOT_DIR, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000,
+      })
+      detail('suítes do Viewer e Session Doctor aprovadas')
     } catch (error) {
       throw new Error(`testes pós-atualização falharam: ${error.message}`)
     }
@@ -349,6 +341,7 @@ export class UpdateService {
       process.stdout.write(color.yellow('Restaurando estado anterior (rollback automático)...\n'))
       git(['reset', '--keep', this.previousCommit])
       if (this.backupEntry) restoreBackup(this.backupEntry.dir)
+      for (const scope of this.changedDependencyScopes) this.#installDependencies(scope)
       recordUpdateHistory({ status: 'rollback-completed', fromVersion: APP_VERSION })
       process.stdout.write(color.green('Rollback do código e restauração do backup concluídos. Verifique as dependências.\n'))
     } catch (rollbackError) {
