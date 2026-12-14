@@ -32,7 +32,6 @@ export function createApp({
 } = {}) {
   const app = express()
   app.disable('x-powered-by')
-  app.use(express.json({ limit: '512kb' }))
 
   const allowedHosts = new Set(['127.0.0.1', 'localhost', '::1'])
   if (host && host !== '0.0.0.0') allowedHosts.add(host)
@@ -82,6 +81,10 @@ export function createApp({
     }
     next()
   })
+
+  // Autenticação e CSRF são verificados antes de consumir o corpo da requisição.
+  // Não aceitamos corpos comprimidos: o painel envia apenas JSON comum.
+  app.use('/api', express.json({ limit: '512kb', inflate: false }))
 
   app.get('/api/state', (_req, res) => res.json({ ok: true, state: manager.toJSON() }))
 

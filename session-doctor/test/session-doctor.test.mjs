@@ -116,6 +116,27 @@ test('servidor protege rotas contra acesso sem token, CSRF e respeita diagnoseOn
     })
     assert.equal(badOrigin.status, 403)
 
+    // Corpos inválidos de clientes não autenticados não chegam ao parser.
+    const unauthBody = await fetch(`${baseUrl}/api/wipe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{broken'
+    })
+    assert.equal(unauthBody.status, 401)
+
+    // O painel não aceita compressão de requisições, mesmo com token.
+    const compressed = await fetch(`${baseUrl}/api/wipe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Encoding': 'gzip',
+        'X-Doctor-Token': token,
+        'X-CSRF-Token': '1'
+      },
+      body: '{}'
+    })
+    assert.equal(compressed.status, 415)
+
     // 5. POST sem confirm: true -> 400
     const noConfirm = await fetch(`${baseUrl}/api/wipe`, {
       method: 'POST',
