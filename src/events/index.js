@@ -1,194 +1,81 @@
 /**
- * @file src/events/index.js
- * @module events
- *
- * Ponte entre os eventos da biblioteca (socket) e o barramento interno.
- *
- * Garante que listeners de sockets anteriores sejam removidos antes de
- * anexar em um novo socket (proteção contra vazamento de listeners e
- * processamento duplicado em reconexões).
+ * Ponte de eventos para mensagens novas e mídias comuns autorizadas.
+ * Não indexa, desempacota nem baixa mídias de visualização única.
  */
-
 import { bus } from '../core/EventBus.js'
 import { EVENTS } from '../constants.js'
-import { parseMessage, classifyChatJid } from '../viewer/parser.js'
-import { analyzeContent } from '../viewer/detector.js'
+import { parseMessage } from '../viewer/parser.js'
+import { authorizedOrdinaryMedia, saveOrdinaryMedia } from '../viewer/ordinary-media.js'
+import { TaskQueue } from '../core/TaskQueue.js'
 import { createLogger } from '../logger/index.js'
 
 const log = createLogger('EVENTOS')
 
-/**
- * Registra a ponte de eventos.
- * Os listeners são reanexados automaticamente a cada novo socket
- * (reconexões), removendo os anteriores sem duplicação.
- *
- * @param {object} deps Dependências.
- * @param {import('../viewer/pipeline.js').RecoveryPipeline} deps.pipeline Pipeline.
- * @param {import('../cache/MessageCache.js').MessageCache} deps.cache Cache.
- * @param {import('../stats/Stats.js').Stats} deps.stats Estatísticas.
- * @param {import('../config/Config.js').Config} deps.config Configuração.
- * @returns {() => void} Função para desregistrar a ponte de eventos.
- */
-export function registerEventBridge({ pipeline, cache, stats, config }) {
+export function registerEventBridge({ stats, config }) {
   let activeSock = null
-  let activeUpsertHandler = null
-  let activeReactionHandler = null
+  let handler = null
+  let queue = null
+  const seen = new Set()
 
   function detachSocket() {
-    if (!activeSock?.ev) return
-    if (activeUpsertHandler) activeSock.ev.off?.('messages.upsert', activeUpsertHandler)
-    if (activeReactionHandler) activeSock.ev.off?.('messages.reaction', activeReactionHandler)
+    if (handler) activeSock?.ev?.off?.('messages.upsert', handler)
+    queue?.close()
     activeSock = null
-    activeUpsertHandler = null
-    activeReactionHandler = null
+    handler = null
+    queue = null
+  }
+
+  function attachSocket(sock) {
+    activeSock = sock
+    const localQueue = new TaskQueue({
+      name: 'ordinary-media',
+      concurrency: config.get('media.maxConcurrent'),
+      maxSize: config.get('media.maxQueueSize'),
+      defaultTimeoutMs: config.get('media.downloadTimeoutMs') + 5000,
+    })
+    queue = localQueue
+    handler = ({ messages, type, requestId }) => {
+      if (activeSock !== sock || type !== 'notify' || requestId) return
+      for (const message of messages ?? []) {
+        if (!message?.message || !message.key?.id) continue
+        try {
+          stats.messageProcessed()
+          // Apenas texto direto vai aos plugins/menu; não normalize wrappers de mídia.
+          if (typeof message.message.conversation === 'string' || message.message.extendedTextMessage?.text) {
+            const parsed = parseMessage(message)
+            if (parsed && !parsed.quoted) bus.emit(EVENTS.WA_MESSAGE, parsed)
+          }
+          if (!config.get('features.ordinaryMedia.enabled') || !config.get('media.saveToDisk')) continue
+          const kind = authorizedOrdinaryMedia(message, sock, config.get('features.ordinaryMedia.authorizedChats'))
+          if (!kind) continue
+          const key = JSON.stringify([message.key.remoteJid, message.key.id])
+          if (seen.has(key)) continue
+          seen.add(key)
+          if (seen.size > 500) seen.delete(seen.values().next().value)
+          void localQueue.enqueue(async (signal) => {
+            const started = Date.now()
+            const result = await saveOrdinaryMedia({ message, sock, config, signal })
+            if (!result) return
+            stats.mediaRecovered(result.mediaType, Date.now() - started)
+            bus.emit(EVENTS.RECOVERY_SAVED, { ...result, id: message.key.id })
+            log.info(`mídia comum salva (${result.mediaType}, ${result.sizeBytes} bytes)`)
+          }).catch((error) => {
+            seen.delete(key)
+            stats.error()
+            log.warn(`download de mídia comum não concluído: ${error.message}`)
+          })
+        } catch (error) {
+          log.warn(`falha ao processar mensagem: ${error.message}`)
+        }
+      }
+    }
+    sock.ev.on('messages.upsert', handler)
   }
 
   const busHandler = bus.safeOn(EVENTS.CONNECTION_SOCKET, ({ sock }) => {
     detachSocket()
     if (sock) attachSocket(sock)
   })
-
-  /**
-   * Anexa listeners ao socket recém-criado.
-   * @param {object} sock Socket Baileys.
-   */
-  function attachSocket(sock) {
-    activeSock = sock
-
-    activeUpsertHandler = ({ messages }) => {
-      for (const message of messages ?? []) {
-        try {
-          handleUpsert(message)
-        } catch (error) {
-          log.error(`falha ao processar mensagem: ${error.message}`)
-        }
-      }
-    }
-
-    activeReactionHandler = (items) => {
-      for (const item of items ?? []) {
-        try {
-          handleReactionEvent(item)
-        } catch (error) {
-          log.error(`falha ao processar reação: ${error.message}`)
-        }
-      }
-    }
-
-    sock.ev.on('messages.upsert', activeUpsertHandler)
-    sock.ev.on('messages.reaction', activeReactionHandler)
-
-    log.debug('listeners anexados ao socket')
-  }
-
-  /**
-   * Trata mensagem recebida (upsert).
-   * @param {object} message WAMessage.
-   */
-  function handleUpsert(message) {
-    const parsed = parseMessage(message)
-    if (!parsed) return
-
-    stats.messageProcessed()
-
-    // Toda View Once recebida é indexada — base dos Métodos 1 e 2.
-    const indexedMediaType = pipeline.indexIncoming(message)
-
-    // Canais: o protocolo não entrega resposta nem autoria de reação, então
-    // a View Once é recuperada automaticamente ao chegar (padrão ligado).
-    const chatKind = classifyChatJid(parsed.remoteJid)
-    if (
-      indexedMediaType &&
-      chatKind === 'canal' &&
-      config.get('features.recoverChannelsAuto')
-    ) {
-      log.info(`evento recebido (canal) — mídia identificada: ${indexedMediaType} — recuperação automática iniciada`)
-      void pipeline.recover({
-        source: 'channel-auto',
-        chatJid: message.key.remoteJid,
-        targetKey: { remoteJid: message.key.remoteJid, id: message.key.id },
-      })
-      return
-    }
-
-    // Recuperação automática configurável (desativada por padrão)
-    const autoCfg = config.get('features.autoRecover')
-    if (indexedMediaType && autoCfg?.enabled) {
-      const allowedScope =
-        (chatKind === 'grupo' && autoCfg.groups !== false) ||
-        (chatKind === 'privado' && autoCfg.private !== false)
-      const allowedType =
-        !Array.isArray(autoCfg.types) ||
-        autoCfg.types.length === 0 ||
-        autoCfg.types.includes(indexedMediaType)
-      if (allowedScope && allowedType) {
-        log.info(`evento recebido (${chatKind}) — autoRecover para ${indexedMediaType}`)
-        void pipeline.recover({
-          source: 'auto',
-          chatJid: message.key.remoteJid,
-          targetKey: { remoteJid: message.key.remoteJid, id: message.key.id },
-        })
-      }
-    }
-
-    // Ponto de extensão para plugins/menu futuro (baixo acoplamento).
-    bus.emit(EVENTS.WA_MESSAGE, parsed)
-
-    if (!parsed.fromMe) return // os métodos reagem apenas a ações do número conectado
-
-    // Método 2 (via upsert — deduplicado com o evento messages.reaction).
-    if (parsed.reaction && config.get('features.recoverOnReaction')) {
-      if (parsed.reaction.emoji) {
-        log.info(`reação via mensagem detectada (${classifyChatJid(parsed.remoteJid)})`)
-        void pipeline.recover({
-          source: 'reaction',
-          chatJid: parsed.remoteJid,
-          targetKey: {
-            remoteJid: parsed.reaction.targetKey.remoteJid,
-            id: parsed.reaction.targetKey.id,
-          },
-        })
-      }
-      return
-    }
-
-    // Método 1 — resposta a uma View Once.
-    if (parsed.quoted && config.get('features.recoverOnReply')) {
-      const { stanzaId, content } = parsed.quoted
-      const entry = cache.lookup(parsed.remoteJid, stanzaId)
-      // Respostas a mensagens comuns são ignoradas silenciosamente.
-      if (!entry && !analyzeContent(content).viewOnce) return
-
-      log.info(`resposta a View Once detectada (${classifyChatJid(parsed.remoteJid)})`)
-      void pipeline.recover({
-        source: 'reply',
-        chatJid: parsed.remoteJid,
-        targetKey: { remoteJid: parsed.remoteJid, id: stanzaId },
-        fallbackContent: content,
-      })
-    }
-  }
-
-  /**
-   * Trata o evento dedicado de reações (Método 2).
-   * @param {{reaction: object, key: object}} item Item do evento.
-   */
-  function handleReactionEvent({ reaction, key }) {
-    if (!config.get('features.recoverOnReaction')) return
-    if (!reaction?.key?.fromMe) return // apenas reações do número conectado
-    if (!reaction.text) return // remoção de reação — nada a fazer
-    if (!key?.id) return
-    const targetJid = key.remoteJid || reaction.key?.remoteJid
-    if (!targetJid) return
-
-    log.info(`reação do número conectado detectada (${classifyChatJid(targetJid)})`)
-    void pipeline.recover({
-      source: 'reaction',
-      chatJid: targetJid,
-      targetKey: { remoteJid: targetJid, id: key.id },
-    })
-  }
-
   return () => {
     detachSocket()
     bus.safeOff(EVENTS.CONNECTION_SOCKET, busHandler)

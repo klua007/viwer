@@ -47,3 +47,6 @@ A execução [49330142105](https://github.com/klua007/viwer/actions/runs/4933014
 
 ## Biblioteca compartilhada
 O Session Doctor agora utiliza o adaptador do Viewer para carregar @lucasmod/boruto-vk7-baileys 2.1.0 instalado na raiz. Removida a dependência direta @boruto_vk7/baileys e sua árvore exclusiva do lockfile do Doctor; mantidos os utilitários web/diagnóstico. Instalar a raiz antes do Doctor. O lockfile foi reduzido de 194 para 115 entradas, sujeito à confirmação por npm ci e audit no CI. Sem alterações no fluxo de mídia nem na sessão em disco. A conexão real do Doctor ainda requer validação com uma conta autorizada, com o Viewer parado.
+
+## Integração de mídias comuns autorizadas
+A ponte de eventos não chama mais a indexação nem os gatilhos legados de recuperação de View Once, inclusive canais e reações. Processa lotes novos notify e permite apenas imagens/vídeos diretos da própria conversa ou chats privados incluídos explicitamente em features.ordinaryMedia.authorizedChats com consentimento prévio. Reutiliza o download temporário e a validação SHA-256, com timeout, fila limitada e limpeza em falha. Reenvio limitado a mídia comum autorizada. Configurações legadas não reativam a captura protegida. Testes offline adicionados; conexão real ainda precisa ser validada.
