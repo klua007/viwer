@@ -210,3 +210,6 @@ npm start          # painel web autenticado em http://127.0.0.1:3000
 ## Licença
 
 [MIT](LICENSE)
+
+### Biblioteca compartilhada
+O Viewer e o Session Doctor utilizam a mesma instalação de `@lucasmod/boruto-vk7-baileys` 2.1.0 na raiz. Não instale outra variante dentro de `session-doctor`. Pare o Viewer antes de conectar o Doctor à mesma sessão.

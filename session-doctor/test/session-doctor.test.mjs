@@ -188,3 +188,15 @@ test('falha ao arquivar sessão não permite exclusão de emergência', async ()
     fs.rmSync(dirs.base, { recursive: true, force: true })
   }
 })
+
+
+test('Session Doctor usa a biblioteca compartilhada do Viewer', async () => {
+  const { BAILEYS_PACKAGE, getBaileys, getBaileysVersion } = await import('../../src/lib/baileys.js')
+  assert.equal(BAILEYS_PACKAGE, '@lucasmod/boruto-vk7-baileys')
+  assert.equal(getBaileysVersion(), '2.1.0')
+  const api = getBaileys()
+  for (const fn of ['default', 'fetchLatestBaileysVersion', 'useMultiFileAuthState']) {
+    assert.equal(typeof api[fn], 'function', fn)
+  }
+  assert.equal(typeof api.Browsers.ubuntu, 'function')
+})

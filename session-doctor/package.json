@@ -14,10 +14,9 @@
     "test": "node --test \"test/*.test.mjs\""
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.19.0"
   },
   "dependencies": {
-    "@boruto_vk7/baileys": "^1.0.28-rc14-eduh.0",
     "express": "^5.2.1",
     "fflate": "^0.8.2",
     "pino": "^9.6.0",
