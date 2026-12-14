@@ -30,3 +30,46 @@ jobs:
       - name: Audit Session Doctor independently
         if: always()
         run: npm audit --prefix session-doctor
+  security-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Resolve compatible fixes and test patched protobuf dependency
+        shell: bash
+        run: |
+          cp package-lock.json /tmp/viwer-original-lock.json
+          cp package.json /tmp/viwer-original-package.json
+          npm audit fix --package-lock-only --ignore-scripts --no-fund || true
+          npm pkg set overrides.protobufjs=7.6.6
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm audit fix --package-lock-only --ignore-scripts --no-fund || true
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const before = JSON.parse(fs.readFileSync("/tmp/viwer-original-lock.json"));
+            const after = JSON.parse(fs.readFileSync("package-lock.json"));
+            console.log("PACKAGE_JSON "+JSON.stringify(JSON.parse(fs.readFileSync("package.json"))));
+            for (const key of new Set([...Object.keys(before.packages), ...Object.keys(after.packages)])) {
+              const entry = after.packages[key] ?? null;
+              if (JSON.stringify(before.packages[key] ?? null) !== JSON.stringify(entry))
+                console.log("LOCK_DELTA "+JSON.stringify({key,entry}));
+            }
+          '
+          npm audit --package-lock-only || true
+      - name: Validate candidate without account credentials
+        run: |
+          npm ci
+          npm ci --prefix session-doctor
+          cp viewer.config.sample.json viewer.config.json
+          npm run config:check
+          npm test
+          npm run lint
+          npm run session-doctor:test
+      - name: Candidate audit (must report remaining vulnerabilities)
+        if: always()
+        run: npm audit
