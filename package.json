@@ -47,6 +47,11 @@
     "prettier": "^3.4.1"
   },
   "overrides": {
-    "protobufjs": "7.6.6"
+    "protobufjs": "7.6.6",
+    "music-metadata": "13.5.1",
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "11.0.13"
+    },
+    "css-what": "8.1.0"
   }
 }
