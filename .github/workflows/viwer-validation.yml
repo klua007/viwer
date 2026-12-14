@@ -30,3 +30,69 @@ jobs:
       - name: Audit Session Doctor independently
         if: always()
         run: npm audit --prefix session-doctor
+  remaining-security-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Resolve remaining security updates
+        shell: bash
+        run: |
+          cp package-lock.json /tmp/viwer-before.json
+          npm view music-metadata version
+          npm view minimatch version
+          npm view css-what version
+          npm view css-select version
+          npm view @itsukichan/eslint-config version
+          npm view link-preview-js version
+          npm view @lucasmod/boruto-vk7-baileys version
+          npm audit fix --package-lock-only --ignore-scripts --no-fund || true
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { execFileSync } from "node:child_process";
+            const pkg = JSON.parse(fs.readFileSync("package.json"));
+            const latest = name => execFileSync("npm", ["view", name, "version"], {encoding:"utf8"}).trim();
+            const newer = (v, min) => {
+              if (!/^\d+\.\d+\.\d+$/.test(v)) return false;
+              const a = v.split(".").map(Number), b = min.split(".").map(Number);
+              return a.some((n,i)=>a.slice(0,i).every((x,j)=>x===b[j])&&n>b[i]);
+            };
+            const mm = latest("music-metadata");
+            const glob = latest("minimatch");
+            const css = latest("css-what");
+            if (newer(mm,"11.15.0")) pkg.overrides["music-metadata"] = mm;
+            if (newer(glob,"11.0.7")) pkg.overrides["@typescript-eslint/typescript-estree"] = {"minimatch":glob};
+            if (newer(css,"8.0.0")) pkg.overrides["css-what"] = css;
+            fs.writeFileSync("package.json",JSON.stringify(pkg,null,2)+"\n");
+          '
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm audit fix --package-lock-only --ignore-scripts --no-fund || true
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const before = JSON.parse(fs.readFileSync("/tmp/viwer-before.json"));
+            const after = JSON.parse(fs.readFileSync("package-lock.json"));
+            console.log("PACKAGE_JSON "+JSON.stringify(JSON.parse(fs.readFileSync("package.json"))));
+            for (const key of new Set([...Object.keys(before.packages), ...Object.keys(after.packages)])) {
+              const entry = after.packages[key] ?? null;
+              if (JSON.stringify(before.packages[key] ?? null) !== JSON.stringify(entry))
+                console.log("LOCK_DELTA "+JSON.stringify({key,entry}));
+            }
+          '
+          npm audit --package-lock-only || true
+      - name: Validate candidate offline
+        run: |
+          npm ci
+          npm ci --prefix session-doctor
+          cp viewer.config.sample.json viewer.config.json
+          npm run config:check
+          npm test
+          npm run lint
+          npm run session-doctor:test
+      - name: Candidate audit
+        if: always()
+        run: npm audit
