@@ -30,3 +30,43 @@ jobs:
       - name: Audit Session Doctor independently
         if: always()
         run: npm audit --prefix session-doctor
+  link-preview-security-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Resolve patched link preview dependency
+        run: |
+          cp package-lock.json /tmp/viwer-before.json
+          npm pkg set overrides.link-preview-js=6.0.1
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm audit fix --package-lock-only --ignore-scripts --no-fund || true
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const before = JSON.parse(fs.readFileSync("/tmp/viwer-before.json"));
+            const after = JSON.parse(fs.readFileSync("package-lock.json"));
+            console.log("PACKAGE_JSON "+JSON.stringify(JSON.parse(fs.readFileSync("package.json"))));
+            for (const key of new Set([...Object.keys(before.packages), ...Object.keys(after.packages)])) {
+              const entry = after.packages[key] ?? null;
+              if (JSON.stringify(before.packages[key] ?? null) !== JSON.stringify(entry))
+                console.log("LOCK_DELTA "+JSON.stringify({key,entry}));
+            }
+          '
+          npm audit --package-lock-only || true
+      - name: Validate candidate offline
+        run: |
+          npm ci
+          npm ci --prefix session-doctor
+          cp viewer.config.sample.json viewer.config.json
+          npm run config:check
+          npm test
+          npm run lint
+          npm run session-doctor:test
+      - name: Candidate audit
+        if: always()
+        run: npm audit
